@@ -1,0 +1,568 @@
+# CSE 592: When does retrieval help?
+
+This repository compares a frozen local math solver with no retrieval (S0),
+ProofWiki retrieval for every question (S1), and a question-only logistic router
+that chooses one branch before generation (S2). All branches share the same
+checkpoint, generation settings, answer contract, and grader. No LLM fine-tuning,
+paid inference API, or ASK/abstention subsystem is included.
+
+For a file-by-file explanation, the execution flow, and current commands for
+running and extending benchmarks, read
+[the code walkthrough and benchmark runbook](docs/code_walkthrough.md). This
+guide uses the current CLI and launchers; some examples below name older scripts.
+Python modules, functions, and
+classes include docstrings; shell launchers and configuration files include
+purpose comments.
+
+## Current status
+
+MATH-500 now has a separate resumable evaluation launcher and saved-results
+report. See [MATH-500 evaluation and grading review](docs/math500_evaluation.md)
+for capped/uncapped commands, output paths, accuracy denominators, audit exports,
+and the offline checks to run. The original internal-test uncapped configuration
+and its saved generations are preserved.
+
+The original capped internal-test run has all 1,118 saved answers: 891 correct,
+71 incorrect, and 156 ungraded. This is **79.7% confirmed correct across all
+attempts**, versus 92.6% among graded answers. These are different denominators.
+Updated reports emphasize all attempts and retain graded-only accuracy and
+grading coverage as diagnostics. The additions below await the user-run checks
+listed in the evaluation guide; the full pytest suite has not been run.
+
+The user has downloaded/prepared the datasets and run two Qwen No-RAG GPU smoke
+tests on the same ten training-pilot questions. At both 2,048 and 4,096 output
+tokens, seven answers were graded correct and three were truncated/ungraded.
+Those saved records are analyzed separately from the internal test. They do not
+establish final benchmark accuracy.
+
+The existing evaluation is **Qwen only on all 1,118 internal-test questions**.
+Its launcher, resumability, and analysis notebook are prepared. Check each run
+manifest for current completion status. Twelve earlier targeted analysis/resume checks
+previously passed using synthetic fixtures. The entire pytest suite was not
+rerun during that validation, and no router has been fitted.
+
+The earlier project `.venv` has been removed at the user's request. Everything
+uses the existing Conda environment named **finalProject**. No packages have
+been installed into that environment during this code-writing step.
+
+## Current workflow: complete Qwen No-RAG evaluation and notebook
+
+In your existing GPU terminal, using the same window:
+
+```bash
+conda activate finalProject
+cd "$HOME/592finalProject"
+bash scripts/run_no_rag_baseline.sh
+```
+
+This selects `configs/no_rag_internal_test.yaml`: all 1,118 internal-test
+questions, Qwen Q4_K_M, 2,048 output tokens, seed 592, and live S0 generation with
+zero retrieval. Results are saved in `artifacts/runs/qwen-s0-internal-test/`.
+The script loads CUDA 12.8.2 and reuses the existing compiled backend. It does not
+download anything, train a model, or build an index.
+
+Repeating the command resumes saved answers instead of overwriting them.
+Once all selected answers are saved, repeating it returns without loading a
+model. A run-directory lock prevents two writers from using the same output.
+Resume checks configuration/data provenance, grader dependency versions, and
+solver identity. Per-session backend/load/warmup records remain available.
+The backend version identity uses only the version and compiler/build lines;
+CUDA discovery messages from `--version` are retained as session diagnostics.
+If an identity check fails, the error lists changed fields and the session's
+backend file is saved for inspection. Existing answers remain intact.
+
+An allocated job may end before all questions finish. To stop cleanly between
+answers after a chosen session budget, use:
+
+```bash
+bash scripts/run_no_rag_baseline.sh --time-budget-minutes 50
+```
+
+It completes the current answer, writes a `partial` manifest, and exits. Run the
+same command in a later GPU allocation to continue. The session budget is not a
+change to the experimental condition. For batch execution from one login
+terminal, `slurm/no_rag_internal_test.sbatch` provides a one-hour GPU job with a
+50-minute session budget; select your actual account and partition at submission.
+There is no automatic resubmission or scheduler polling loop.
+
+After execution, refresh the notebook:
+
+```bash
+python scripts/build_no_rag_notebook.py --execute
+```
+
+Open `notebooks/no_rag_analysis.ipynb` in your notebook editor with the
+`finalProject` kernel. The report reads
+saved JSONL only. It never runs inference, regrades answers, tunes settings,
+downloads data, or trains a model. When the full run is missing or partial, it
+says so explicitly. The existing smoke results are shown in a separate
+development section, including truncation and actual token costs.
+
+The comparison notebook includes run-level summaries and difficulty tables for
+coverage/correctness, reliability, and latency/token usage. Internal-test,
+MATH-500, and development runs remain separate. CSV/JSON exports and provenance
+are saved in `artifacts/analysis/no_rag/`. Side-by-side internal-test and MATH-500
+plots compare capped/uncapped success, grading coverage, latency, and tokens by
+difficulty level; PNG/SVG figures are saved in its `figures/` directory.
+Accuracy among graded and confirmed-
+correct share of attempted questions are named separately. Missing token usage
+is not converted to zero, and replayed timings are excluded from live costs.
+
+Notebook/plot dependencies are the optional `analysis` extra. If they are absent,
+install them in the activated environment when you choose to:
+
+```bash
+python -m pip install -e '.[analysis]'
+```
+
+`notebooks/no_rag_comparison.py` is the source template for `no_rag_analysis.ipynb`.
+The other three notebook variants use `notebooks/no_rag_analysis.py` for their
+individual-run dashboards, plots, and failure inspection.
+Regenerating the notebook replaces its code cells and outputs from that template.
+The builder uses the interpreter that runs it and records the analysis interpreter
+separately from the model-inference environment. It executes the plain Python
+analysis cells in-process and captures their real text, tables, and image outputs;
+it does not start a notebook kernel, server, or background watcher.
+
+### Uncapped variant (separate run)
+
+The 2,048-token run above left 155 of 1,118 answers ungraded because they were
+truncated mid-solution. A second run with no output-token cap (generation stops
+when the model finishes or the 32,768-token context fills) is kept fully separate:
+
+```bash
+bash scripts/run_no_rag_baseline.sh --uncapped            # or: sbatch ... slurm/no_rag_internal_test.sbatch --uncapped
+python scripts/build_no_rag_notebook.py --uncapped --execute
+```
+
+| | Capped (original) | Uncapped |
+| --- | --- | --- |
+| Config | `configs/no_rag_internal_test.yaml` | `configs/no_rag_internal_test_uncapped.yaml` |
+| Run | `artifacts/runs/qwen-s0-internal-test/` | `artifacts/runs/qwen-s0-internal-test-uncapped/` |
+| Notebook | `notebooks/no_rag_analysis.ipynb` | `notebooks/no_rag_analysis_uncapped.ipynb` |
+| Exports | `artifacts/analysis/no_rag/` | `artifacts/analysis/no_rag_uncapped/` |
+
+The uncapped condition was chosen after seeing internal-test truncation; report
+it as a post-hoc variant alongside the original, not as a replacement.
+
+Treat this internal split as evaluation: keep prompts, decoding, grading, and
+future S1/S2 comparisons fixed. MATH-500 has a separate explicit held-out
+evaluation launcher; choose its condition before inspecting its results. Do not tune using the
+notebook's internal-test performance.
+
+## Start here: download the datasets only
+
+Run these commands yourself when ready:
+
+```bash
+conda activate finalProject
+cd "$HOME/592finalProject"
+python scripts/download_data.py --config configs/pilot.yaml
+```
+
+The downloader requires `huggingface_hub` and `PyYAML`. If either is missing,
+install just those packages in the activated environment:
+
+```bash
+python -m pip install huggingface_hub PyYAML
+```
+
+To download one source at a time:
+
+```bash
+python scripts/download_data.py --source hendrycks
+python scripts/download_data.py --source math500
+python scripts/download_data.py --source proofwiki
+```
+
+Sources:
+
+| Key | Hugging Face dataset | Role |
+| --- | --- | --- |
+| hendrycks | PrimeIntellect/Hendrycks-Math | Development questions |
+| math500 | HuggingFaceH4/MATH-500 | Held-out benchmark; overlap audit first |
+| proofwiki | avewright/proofwiki-math | Retrieval corpus |
+
+Downloads live under `data/raw/SOURCE/COMMIT_SHA/`. The downloader pins each
+repository revision before transferring files and records filenames, local
+SHA-256 hashes, sizes, and errors in `data/manifests/downloads.json`. It downloads
+supported data files and the dataset card; it does not execute remote dataset
+scripts. Hugging Face handles partial downloads in local temporary files.
+Rerun the same command to resume. A completed download is rehashed and reused.
+An existing file that fails the recorded checksum is preserved for inspection.
+
+If a source requires authentication, use `hf auth login` interactively and
+complete the source's access requirements. Do not put tokens in source code.
+GSM8K is deliberately deferred.
+
+## Install research dependencies when ready
+
+Use the existing environment, not a new environment or the Conda base:
+
+```bash
+conda activate finalProject
+cd "$HOME/592finalProject"
+python -m pip install -e '.[dev,retrieval]'
+python -m pytest
+python scripts/smoke.py --config configs/smoke.yaml
+python -m pip freeze > configs/environment.lock.txt
+```
+
+Dependency lower bounds are declared in `pyproject.toml`; an exact lock is not
+provided because installation has not been tested. Freeze versions after a
+successful installation and fixture run. Python 3.11+ is supported by the source;
+the existing environment's interpreter will be used. Real inference uses a
+separate llama.cpp CUDA executable, not a Transformers checkpoint download.
+
+The fixture workflow uses ten synthetic addition questions, a toy tokenizer,
+and deterministic hash embeddings. Every output is marked `measurement_mode:
+fixture`; those results are not benchmark evidence. It needs no model weights,
+GPU, or network access once Python dependencies are installed.
+
+If answer-equivalence tests return `correct: null`, run the local grader
+diagnostic before preparing baseline jobs:
+
+```bash
+python scripts/check_grader.py
+```
+
+It prints the active interpreter, Conda prefix, parser dependency versions, and
+the full error for decimal, LaTeX, symbolic, and wrong-answer comparisons. A
+missing Math-Verify/ANTLR installation can be addressed in `finalProject` with:
+
+```bash
+python -m pip install 'math-verify[antlr4_13_2]'
+python -m pytest tests/test_answers.py -q
+```
+
+Research runs now perform a small grader preflight before loading models, so
+an unavailable parser cannot quietly turn an entire experiment into ungraded
+rows. Parser and verifier errors retain their original exception details and
+remain ungraded instead of becoming incorrect-answer labels.
+
+## Prepare data and prevent leakage
+
+Preparation reads only the verified local downloads. It inspects actual fields
+and split schemas and saves normalized JSONL records and schema/count reports.
+Current source field aliases include question/problem, answer/gold_answer,
+statement/theorem/problem/question, and proof/solution/answer. An unsupported
+schema fails visibly and must be inspected; no substitute production data is used.
+
+For Great Lakes, submit preprocessing to a compute allocation:
+
+```bash
+mkdir -p logs
+my_accounts
+sacctmgr -nP show associations where user="$USER" format=Cluster,Account,Partition,QOS
+sinfo -o '%P %a %l %D %G'
+export GL_ACCOUNT="YOUR_VALID_ACCOUNT"
+export GL_CPU_PARTITION="YOUR_ALLOWED_CPU_PARTITION"
+sbatch --account="$GL_ACCOUNT" --partition="$GL_CPU_PARTITION" slurm/prepare_data.sbatch
+```
+
+Run scheduler lookups once, not in polling loops. Account/partition values above
+are intentionally placeholders, because allocation access has not been verified.
+
+Outputs:
+
+```text
+data/processed/hendrycks.jsonl
+data/processed/math500.jsonl
+data/processed/proofwiki.jsonl
+data/splits/train.jsonl
+data/splits/validation.jsonl
+data/splits/internal_test.jsonl
+data/splits/pilot.jsonl
+data/splits/math500.jsonl
+data/manifests/prepared.json
+reports/overlap.json
+```
+
+Question normalization applies Unicode NFKC, whitespace normalization, and
+removes selected LaTeX spacing/layout commands. It preserves variable case and
+mathematical symbols. Exact normalized overlaps with MATH-500 are removed.
+RapidFuzz ratio candidates at the fixed default threshold of 96 are quarantined
+pending manual review; they are not automatically declared equivalent. The
+overlap report records questions, matches, and scores. Candidate release after
+manual review is not automated in this initial implementation.
+
+Canonical duplicate groups receive seeded 70/15/15 train/validation/internal-test
+assignments with seed 592. One representative per group is retained and all group
+IDs are recorded. Splits are not stratified. The 50-question pilot is a subset of
+training, not an independent test set. Missing answers are excluded with reasons;
+diagram-dependent questions are flagged, not silently removed. Record all such
+counts when interpreting results.
+
+ProofWiki statements are deduplicated, and exact full-statement overlaps with
+MATH-500 are excluded from the corpus. This is an obvious-duplication audit, not
+a guarantee that all paraphrased benchmark contamination has been found.
+
+## Reuse existing model weights
+
+```bash
+export MODEL_STORE_ROOT="$HOME/models"
+python scripts/register_models.py
+```
+
+The registration command reads the existing GGUF files and Hugging Face local
+download metadata, checks file size/header, computes SHA-256, and records them in
+`$MODEL_STORE_ROOT/manifests/models.json`. It never downloads or alters weights.
+If revision metadata is missing, inspect the source before explicitly registering
+one model with `--model qwen --revision FULL_COMMIT_SHA` (or llama/phi). An
+explicit revision with no upstream checksum is identified as local-only checksum
+provenance; do not present that as independent upstream authenticity verification.
+
+Expected local files:
+
+```text
+$MODEL_STORE_ROOT/llm/Qwen3.5-4B/Qwen3.5-4B-Q4_K_M.gguf
+$MODEL_STORE_ROOT/llm/Llama-3.2-3B-Instruct/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+$MODEL_STORE_ROOT/llm/Phi-4-mini-reasoning/Phi-4-mini-reasoning-Q4_K_M.gguf
+```
+
+Future code can call `math_rag.registry.get_model_path("qwen")`. Model initialization
+requires a verified registry entry and checks its checksum again. Keep a single
+copy shared by all baselines. Authorized Turbo storage can replace the default
+through `MODEL_STORE_ROOT`; register the paths for that store. `/scratch` is not
+the persistent model store.
+
+## Configure llama.cpp with CUDA
+
+Reuse a suitable existing `llama-server` via `LLAMA_SERVER` if available. Otherwise,
+explicitly fetch pinned source on a network-enabled login/transfer node:
+
+```bash
+mkdir -p "$HOME/.local/src"
+git clone --depth 1 --branch b9148 https://github.com/ggml-org/llama.cpp.git \
+  "$HOME/.local/src/llama.cpp-b9148"
+```
+
+The chosen release includes Qwen3.5 support. Compatibility with all three exact
+files is still unverified. The setup script never downloads source automatically.
+Install CMake/Ninja into `finalProject` if needed before submitting a build.
+
+```bash
+module spider cuda/12.8.2
+export CUDA_MODULE="cuda/12.8.2"       # select a module compatible with the node/driver
+export GL_GPU_PARTITION="YOUR_ALLOWED_GPU_PARTITION"
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/build_backend.sbatch
+```
+
+Use any compiler prerequisite reported by the module system. The script compiles
+only inside a Slurm GPU allocation with `GGML_CUDA=ON`, disables host-specific CPU
+instructions, and targets NVIDIA compute capabilities 70/75/80/86/89/90. GPUs
+outside that list require an explicitly adapted build. No sudo is needed.
+
+For an allocated V100, use CUDA 12.8 and set
+`export LLAMA_CUDA_ARCHITECTURES=70` before building to target that GPU only.
+CUDA 13 dropped compilation support for Volta. The CUDA version shown by
+`nvidia-smi` describes driver capability; load a compatible CUDA toolkit module
+and inspect `nvcc --version` to confirm the actual compiler version. A build
+targeted only at V100 must be rebuilt for a different GPU architecture.
+
+If the final link step fails with `undefined reference to std::filesystem` while
+using GNU C++ 8.x (the observed system compiler is 8.5.0), add its separate
+filesystem library and rerun in the same GPU allocation:
+
+```bash
+export LLAMA_CXX_STANDARD_LIBRARIES="-lstdc++fs"
+bash scripts/setup_inference.sh
+```
+
+The setup script passes this explicit toolchain setting through
+`CMAKE_CXX_STANDARD_LIBRARIES`. It fixes the library order at the end of the link
+command. Keep the existing build directory: Ninja can reuse the compiled CPU
+and CUDA objects and repeat the affected link steps. The link setting remains
+in that build's CMake cache. A new build directory with GCC 8 needs the setting
+again. GCC 9+ no longer requires this separate library for standard filesystem.
+
+After the build:
+
+```bash
+export LLAMA_SERVER="$HOME/.local/src/llama.cpp-b9148/build/bin/llama-server"
+```
+
+Each real solver checks Slurm GPU visibility, starts a loopback-only authenticated
+server, requires a chat template and full CUDA layer-offload evidence, performs
+a separately timed one-token warmup, and closes the server on completion/error.
+There is no CPU fallback. If a backend version changes its log/API format, inspect
+the saved server log before adapting validation. Qwen thinking is explicitly
+disabled by default; Phi retains intrinsic reasoning. Settings are recorded.
+
+## Build and inspect ProofWiki retrieval
+
+First explicitly download the embedding model; inference/index loading is local-only:
+
+```bash
+python scripts/download_embedding.py
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/build_index.py --config configs/pilot.yaml
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/inspect_retrieval.py --config configs/pilot.yaml --limit 10
+```
+
+The embedding download lives under `$MODEL_STORE_ROOT/embeddings/` and has a pinned
+revision and hashes. Real encoders are frozen and run on the allocated GPU by
+default. The index is FAISS IndexFlatIP over L2-normalized embeddings. Chunks use
+384 embedding-token windows including metadata, with 50-token overlap and stable
+IDs. Proof and statement chunks are separate. Missing titles/URLs remain explicit;
+no source URL is invented. The default query prefix follows the BGE retrieval
+format. Inspect `reports/retrieval-inspection/matches.jsonl` before the pilot.
+
+Index manifests contain corpus/encoder/chunking provenance and file checksums.
+Changed settings require a new `retrieval.index_dir`. Query encoding uses the same
+frozen encoder and normalization; query text beyond encoder limits follows its
+documented truncation behavior. Top-k is fixed at four for the initial condition.
+
+## Run GPU baselines
+
+Start with Qwen and ten training questions:
+
+```bash
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/run_system.py --config configs/pilot.yaml --system S0 --limit 10 \
+  --output-dir artifacts/runs/qwen-s0-smoke
+```
+
+Then run both branches on the identical 50-question training pilot:
+
+```bash
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/generate_paired.py --config configs/pilot.yaml \
+  --output-dir artifacts/runs/qwen-paired-pilot
+```
+
+Inspect `manifest.json`, `runtime.jsonl`, `evaluation.jsonl`, and
+`labels/summary.json` in the run directory. The summary retains both-correct,
+RAG-fix, RAG-harm, and both-wrong transitions, plus exclusion reasons. No observed
+benefit is assumed. Unsupported scoring and truncated generations are ungraded
+and excluded from verified router targets, not silently labeled negative.
+
+Run Llama and Phi as separate jobs by adding `--model llama` or `--model phi` and
+choosing distinct output directories. Compare all systems within the same frozen
+model condition. Do not mix solver-specific labels when fitting a router.
+
+Runs are resumable with the same command and `--resume`. Matching generation
+caches are immutable; model/source/prompt/generation/index changes create a new
+key. Use `--live` for latency experiments: it forces actual generation while
+preserving any older cache entry. Replayed timings are explicitly separated from
+live timings. Source/configuration mismatches are rejected.
+
+Interactive runs print startup stages for grading checks, checkpoint hashing,
+server launch, CUDA offload verification, and warmup. The backend log path is
+printed before model startup. A tqdm bar then counts completed answers (one per
+question/system pair), with elapsed time and an estimated remaining time after
+completed answers become available. It advances after generation, persistence,
+and grading; it does not stream individual generated tokens. Resumed runs begin
+at the number of already saved question/system pairs. Each completed answer
+also prints its output-token count, per-question elapsed time, and runtime error
+status. Noninteractive Slurm logs keep the startup and answer lines without
+terminal redraws. Display updates occur outside the recorded per-question
+pipeline timing. Changes to display code apply to the next Python process, not
+an already running experiment.
+
+`error=None` means no runtime exception occurred; it does not guarantee a parsed
+or correct answer. A `finish=length` response exhausted its output-token budget.
+Its incomplete answer remains ungraded. Terminal output now includes the stop
+reason and parse status, and completed-run manifests count runtime errors, parse
+failures, and truncated generations separately.
+
+The initial 10-question Qwen S0 run saved in `artifacts/runs/qwen-s0-smoke` used
+2,048 output tokens. If investigating output truncation on development questions,
+the separate `configs/pilot-long.yaml` configuration allows 4,096 output tokens:
+
+```bash
+python scripts/run_system.py --config configs/pilot-long.yaml --system S0 \
+  --limit 10 --live --output-dir artifacts/runs/qwen-s0-smoke-4096
+```
+
+Use a new output directory because this is a different experimental configuration.
+The earlier outputs remain intact. `--resume` skips saved question/system pairs;
+it does not regenerate truncated answers in a completed run. More tokens do not
+guarantee a correct or completed answer. All compared branches must use the same
+chosen budget, and decisions about that budget must use development data only.
+
+## Train and run the adaptive router later
+
+Only expand after the small pilot passes software, retrieval, parsing, and
+label-feasibility checks. Example training/validation generation commands:
+
+```bash
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/generate_paired.py --config configs/full.yaml \
+  --output-dir artifacts/runs/qwen-train
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/generate_paired.py --config configs/full.yaml \
+  --records data/splits/validation.jsonl --limit 200 \
+  --output-dir artifacts/runs/qwen-validation
+```
+
+Then, in an appropriate CPU compute allocation:
+
+```bash
+python scripts/train_router.py --config configs/pilot.yaml \
+  --train-labels artifacts/runs/qwen-train/labels/labels.jsonl \
+  --validation-labels artifacts/runs/qwen-validation/labels/labels.jsonl
+```
+
+Question-only features are computed before generation. They include text length,
+numeric/operator/LaTeX counts, and lexical domain markers. Gold difficulty,
+subject, answers, correctness, and alternate generations never enter features.
+The pipeline uses imputation, scaling, and balanced logistic regression. It refuses
+to fit with too few positives/negatives or without validation positives.
+
+The explicit default threshold-selection utility is validation branch accuracy
+minus `retrieval_cost_penalty * retrieval_rate`, with the penalty initially zero.
+Ties prefer lower retrieval rates, then lower C. This is configurable and must be
+agreed/frozen for evaluation; it is not an observed performance claim. The artifact
+stores the complete fitted pipeline, threshold, feature schema, and label/model/
+index provenance; the validation sidecar records all candidate operating points.
+
+```bash
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/run_system.py --config configs/pilot.yaml --system S2 \
+  --records data/splits/internal_test.jsonl --limit 100 --live \
+  --output-dir artifacts/runs/qwen-s2-internal-test
+```
+
+S2 executes one selected solver generation. It does not generate a base answer
+before routing or inspect the other branch. Embedding/index and model loading
+are initialization costs; per-question embedding/search cost is incurred and
+recorded only when retrieval is selected.
+
+## Evaluation handoff
+
+```bash
+python scripts/export_eval.py --run-dir artifacts/runs/qwen-paired-pilot \
+  --output-dir artifacts/evaluation/qwen-pilot
+```
+
+This joins existing runtime/scoring records into JSONL, CSV, and Parquet. It does
+not recompute correctness or choose evaluation definitions. See
+`docs/evaluation_schema.md` for fields and timing conventions. The project team can use the
+exports for accuracy, latency, token consumption, retrieval rate, and failure
+analysis, with unsupported scoring and exclusions accounted for explicitly.
+
+Freeze code, checkpoints, prompts, settings, index, router, and threshold before
+final MATH-500 evaluation. Only then explicitly enable a single-system final run:
+
+```bash
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
+  scripts/run_system.py --config configs/pilot.yaml --system S0 \
+  --records data/splits/math500.jsonl --limit 500 --allow-heldout --live \
+  --output-dir artifacts/runs/qwen-s0-math500-final
+```
+
+The explicit held-out flag is an operational guard, not automated proof that a
+research configuration has been frozen. Do not use results to change settings.
+Random/confidence routers, oracle diagnostics, and GSM8K are deferred.
+
+## Relevant sources
+
+- https://huggingface.co/datasets/PrimeIntellect/Hendrycks-Math
+- https://huggingface.co/datasets/HuggingFaceH4/MATH-500
+- https://huggingface.co/datasets/avewright/proofwiki-math
+- https://huggingface.co/docs/huggingface_hub/guides/download
+- https://github.com/ggml-org/llama.cpp/releases/tag/b9148
+- https://github.com/ggml-org/llama.cpp/tree/master/tools/server
+- https://github.com/huggingface/Math-Verify

@@ -1,0 +1,31 @@
+# Install from the repository with: python -m pip install -e '.[dev,analysis]'
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cse592-math-rag"
+version = "0.1.0"
+description = "Frozen local mathematical reasoning with optional ProofWiki retrieval"
+requires-python = ">=3.11"
+dependencies = [
+  "huggingface_hub>=0.30", "datasets>=3", "PyYAML>=6", "numpy>=1.26",
+  "scikit-learn>=1.4", "pandas>=2", "joblib>=1.3", "rapidfuzz>=3",
+  "math-verify[antlr4_13_2]", "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+# Optional: future RAG encoder/index, test runner, and saved-results reporting.
+retrieval = ["sentence-transformers>=3", "faiss-cpu>=1.8"]
+dev = ["pytest>=8"]
+analysis = ["matplotlib>=3.8", "nbformat>=5.9", "nbconvert>=7", "IPython>=8", "ipykernel>=6"]
+
+[project.scripts]
+math-rag = "math_rag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

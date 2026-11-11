@@ -1,0 +1,47 @@
+# Local environments and Python build/test caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Downloads, model stores, derived data, and research outputs
+/data/
+/models/
+/indexes/
+/artifacts/
+/logs/
+/reports/
+*.gguf
+*.safetensors
+*.joblib
+*.faiss
+
+# Generated notebooks contain answers, plots, and machine-specific paths.
+/notebooks/*.ipynb
+**/.ipynb_checkpoints/
+
+# Local credentials and editor/OS files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
+.vscode/
+.idea/
+/configs/environment.lock.txt
+
+# Keep YAML and JSON files local.
+*.yaml
+*.yml
+*.json
+*.jsonl
+*.json5
+*.ndjson
