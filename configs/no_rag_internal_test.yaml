@@ -1,0 +1,16 @@
+# Frozen evaluation condition selected from development smoke tests.
+# Do not tune this configuration using internal-test answers/results.
+extends: default.yaml
+data:
+  split: internal_test
+  records: data/splits/internal_test.jsonl
+model:
+  backend: llama_cpp
+  name: qwen
+generation:
+  max_tokens: 2048
+experiment:
+  limit: null
+  live: true
+  allow_heldout: false
+  stop_on_runtime_error: true

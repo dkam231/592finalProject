@@ -15,7 +15,7 @@ import numpy as np
 
 from .config import PROJECT_ROOT, project_path
 from .download import files_valid
-from .io import digest, file_hash, read_json, read_jsonl, write_json, write_jsonl
+from .io import digest, exclusive_lock, file_hash, read_json, read_jsonl, write_json, write_jsonl
 from .registry import store_root
 from .solver import require_allocation
 
@@ -131,6 +131,11 @@ def make_chunks(documents, encoder, chunk_tokens=384, overlap=50):
 
 def build_index(config):
     """Embed prepared ProofWiki chunks and save an index with corpus/config/file hashes."""
+    with exclusive_lock(project_path(config["retrieval"]["index_dir"]) / ".index.lock"):
+        return _build_index(config)
+
+
+def _build_index(config):
     retrieval = config["retrieval"]
     fixture = retrieval["backend"] == "fake"
     source = PROJECT_ROOT / ("tests/fixtures/documents.jsonl" if fixture else
@@ -143,12 +148,24 @@ def build_index(config):
     max_length = getattr(getattr(encoder, "model", None), "max_seq_length", None)
     if max_length and retrieval["chunk_tokens"] + 2 > max_length:
         raise ValueError("Chunk size exceeds embedding encoder maximum input length")
-    chunks = make_chunks(documents, encoder, retrieval["chunk_tokens"], retrieval["chunk_overlap"])
+    layout = retrieval.get("layout", "legacy")
+    if layout == "theorems":
+        from .retrieval_methods import theorem_chunks
+        chunks, proofs = theorem_chunks(documents, encoder, retrieval.get("proof_tokens", 350),
+                                       retrieval.get("proof_overlap", 50))
+    elif layout == "legacy":
+        chunks = make_chunks(documents, encoder, retrieval["chunk_tokens"], retrieval["chunk_overlap"])
+    else:
+        raise ValueError(f"Unknown ProofWiki index layout: {layout}")
     directory = project_path(retrieval["index_dir"])
     build_identity = {"corpus_sha256": file_hash(source), "encoder": encoder.identity,
                       "chunk_tokens": retrieval["chunk_tokens"],
                       "chunk_overlap": retrieval["chunk_overlap"],
                       "chunks_hash": digest(chunks), "backend": retrieval["backend"]}
+    if layout == "theorems":
+        build_identity.update(layout=layout, proof_tokens=retrieval.get("proof_tokens", 350),
+                              proof_overlap=retrieval.get("proof_overlap", 50),
+                              proofs_hash=digest(proofs))
     manifest_path = directory / "manifest.json"
     if manifest_path.exists():
         existing = read_json(manifest_path)
@@ -162,6 +179,8 @@ def build_index(config):
     vectors = encoder.encode([chunk["text"] for chunk in chunks])
     directory.mkdir(parents=True, exist_ok=True)
     write_jsonl(directory / "chunks.jsonl", chunks)
+    if layout == "theorems":
+        write_jsonl(directory / "proofs.jsonl", proofs)
     if fixture:
         np.save(directory / "vectors.npy", vectors, allow_pickle=False)
         filename, library_version = "vectors.npy", np.__version__
@@ -171,10 +190,12 @@ def build_index(config):
         index.add(vectors)
         faiss.write_index(index, str(directory / "index.faiss"))
         filename, library_version = "index.faiss", faiss.__version__
+    files = ["chunks.jsonl", filename]
+    if layout == "theorems":
+        files.append("proofs.jsonl")
     manifest = {"build_identity": build_identity, "chunk_count": len(chunks),
                 "dimension": int(vectors.shape[1]), "index_library_version": library_version,
-                "files": {name: file_hash(directory / name)
-                          for name in ("chunks.jsonl", filename)}}
+                "files": {name: file_hash(directory / name) for name in files}}
     manifest["index_hash"] = digest(manifest)
     write_json(manifest_path, manifest)
     return manifest
@@ -182,7 +203,7 @@ def build_index(config):
 
 class Retriever:
     """A verified local chunk index and matching encoder for nearest-passage lookup."""
-    def __init__(self, config):
+    def __init__(self, config, load_dense=True):
         """Verify the index manifest, file checksums, backend, and encoder identity."""
         self.config = config
         directory = project_path(config["index_dir"])
@@ -195,18 +216,35 @@ class Retriever:
         for filename, checksum in self.manifest["files"].items():
             if file_hash(directory / filename) != checksum:
                 raise RuntimeError(f"Index file checksum mismatch: {filename}")
-        self.encoder = make_encoder(config)
-        if self.encoder.identity != self.manifest["build_identity"]["encoder"]:
-            raise RuntimeError("Runtime encoder differs from index encoder")
+        build = self.manifest["build_identity"]
+        if config.get("layout", "legacy") != build.get("layout", "legacy"):
+            raise RuntimeError("Requested retrieval layout differs from saved index")
+        self.encoder = make_encoder(config) if load_dense else None
+        if self.encoder:
+            # The same normalized index can be queried on a different device.
+            runtime = {k: v for k, v in self.encoder.identity.items() if k != "device"}
+            indexed = {k: v for k, v in build["encoder"].items() if k != "device"}
+            if runtime != indexed:
+                raise RuntimeError("Runtime encoder differs from index encoder")
         self.chunks = read_jsonl(directory / "chunks.jsonl")
-        if config["backend"] == "fake":
+        if len(self.chunks) != self.manifest["chunk_count"] or \
+                len({row["chunk_id"] for row in self.chunks}) != len(self.chunks):
+            raise RuntimeError("Index metadata count or identifiers are invalid")
+        self.index = None
+        self.vectors = None
+        shape = (self.manifest["chunk_count"], self.manifest["dimension"])
+        if load_dense and config["backend"] == "fake":
             self.vectors = np.load(directory / "vectors.npy", allow_pickle=False)
-            self.index = None
-        else:
+            if self.vectors.shape != shape:
+                raise RuntimeError("Fixture vector dimensions differ from index manifest")
+        elif load_dense:
             import faiss
             self.index = faiss.read_index(str(directory / "index.faiss"))
+            if (self.index.ntotal, self.index.d) != shape or \
+                    self.index.metric_type != faiss.METRIC_INNER_PRODUCT:
+                raise RuntimeError("FAISS shape or metric differs from normalized index manifest")
         self.index_hash = self.manifest["index_hash"]
-        self.embedding_model_id = self.encoder.identity["model_id"]
+        self.embedding_model_id = build["encoder"]["model_id"] if load_dense else None
 
     def search(self, question, top_k):
         """Return up to top_k passages with scores and separate embedding/search milliseconds."""
@@ -214,6 +252,8 @@ class Retriever:
             raise ValueError("top_k must be positive")
         started = time.perf_counter()
         query = self.encoder.encode([question], query=True)
+        if query.shape != (1, self.manifest["dimension"]):
+            raise RuntimeError("Query embedding dimensionality differs from index")
         embedding_ms = (time.perf_counter() - started) * 1000
         started = time.perf_counter()
         count = min(top_k, len(self.chunks))

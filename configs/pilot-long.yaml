@@ -1,0 +1,5 @@
+# Development-only alternative: keep separate outputs from the 2048-token pilot.
+# Use the same generation settings for S0/S1/S2 when comparing conditions.
+extends: pilot.yaml
+generation:
+  max_tokens: 4096

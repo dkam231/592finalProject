@@ -2,7 +2,7 @@
 # Purpose: compile the existing pinned llama.cpp source with CUDA if no server
 # executable exists, then verify CUDA device visibility and print tool versions.
 # Requires a CUDA toolkit and a Slurm GPU allocation; fetches no source.
-# LLAMA_CUDA_ARCHITECTURES selects GPU targets (70 for V100); the optional
+# LLAMA_CUDA_ARCHITECTURES selects GPU targets and LLAMA_BUILD_DIR isolates builds.
 # LLAMA_CXX_STANDARD_LIBRARIES supports older GCC filesystem linking.
 set -euo pipefail
 
@@ -12,7 +12,8 @@ command -v nvcc >/dev/null || { echo 'Load a CUDA toolkit with nvcc first.' >&2;
 nvidia-smi
 
 source_dir="${LLAMA_CPP_SOURCE:-$HOME/.local/src/llama.cpp-b9148}"
-server="${LLAMA_SERVER:-$source_dir/build/bin/llama-server}"
+build_dir="${LLAMA_BUILD_DIR:-$source_dir/build}"
+server="${LLAMA_SERVER:-$build_dir/bin/llama-server}"
 cuda_architectures="${LLAMA_CUDA_ARCHITECTURES:-70;75;80;86;89;90}"
 link_options=()
 # GCC 8 keeps C++17 filesystem symbols in a separate library. Pass this as
@@ -29,12 +30,12 @@ if [[ ! -x "$server" ]]; then
         echo 'Fetch the documented pinned source on a network-enabled node first.' >&2
         exit 1
     fi
-    cmake -S "$source_dir" -B "$source_dir/build" -G Ninja \
+    cmake -S "$source_dir" -B "$build_dir" -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_NATIVE=OFF \
       "-DCMAKE_CUDA_ARCHITECTURES=$cuda_architectures" \
       -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
       "${link_options[@]}"
-    cmake --build "$source_dir/build" --target llama-server \
+    cmake --build "$build_dir" --target llama-server \
       --parallel "${SLURM_CPUS_PER_TASK:-4}"
 fi
 

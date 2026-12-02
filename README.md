@@ -1,49 +1,40 @@
-# CSE 592: When does retrieval help?
+# Know, Search or Ask
 
-This repository compares a frozen local math solver with no retrieval (S0),
-ProofWiki retrieval for every question (S1), and a question-only logistic router
-that chooses one branch before generation (S2). All branches share the same
-checkpoint, generation settings, answer contract, and grader. No LLM fine-tuning,
-paid inference API, or ASK/abstention subsystem is included.
+Can a frozen math solver use its uncertainty to retrieve only when retrieval could
+improve the answer, and ask for clarification when the problem is underspecified?
+The original S0–S2 systems provide the no-retrieval, always-dense, and question-only
+retrieval baselines. The research workflow adds BM25, hybrid ProofWiki retrieval,
+generation-based routing, and post-retrieval abstention. These systems reuse the
+local Qwen3.5-4B Q4_K_M checkpoint and existing mathematical answer scorer.
 
 For a file-by-file explanation, the execution flow, and current commands for
 running and extending benchmarks, read
 [the code walkthrough and benchmark runbook](docs/code_walkthrough.md). This
-guide uses the current CLI and launchers; some examples below name older scripts.
-Python modules, functions, and
-classes include docstrings; shell launchers and configuration files include
-purpose comments.
+guide describes the original CLI and launchers. For the retrieval study, router
+training, final evaluation, and report commands, see the
+[research runbook](docs/research_workflow.md).
 
 ## Current status
 
-MATH-500 now has a separate resumable evaluation launcher and saved-results
-report. See [MATH-500 evaluation and grading review](docs/math500_evaluation.md)
-for capped/uncapped commands, output paths, accuracy denominators, audit exports,
-and the offline checks to run. The original internal-test uncapped configuration
-and its saved generations are preserved.
+The saved Qwen S0 and S1 runs are complete. The counts below come from their
+`evaluation.jsonl` files. Every attempted problem is included in the denominator.
 
-The original capped internal-test run has all 1,118 saved answers: 891 correct,
-71 incorrect, and 156 ungraded. This is **79.7% confirmed correct across all
-attempts**, versus 92.6% among graded answers. These are different denominators.
-Updated reports emphasize all attempts and retain graded-only accuracy and
-grading coverage as diagnostics. The additions below await the user-run checks
-listed in the evaluation guide; the full pytest suite has not been run.
+| Dataset | Output budget | S0 correct | S1 correct | S0 ungraded | S1 ungraded |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Hendrycks internal test | 2,048 tokens | 891/1,118 | 856/1,118 | 156 | 210 |
+| Hendrycks internal test | Uncapped | 992/1,118 | 1,011/1,118 | 15 | 12 |
+| MATH-500 | 2,048 tokens | 401/500 | 398/500 | 65 | 79 |
+| MATH-500 | Uncapped | 451/500 | 456/500 | 5 | 3 |
 
-The user has downloaded/prepared the datasets and run two Qwen No-RAG GPU smoke
-tests on the same ten training-pilot questions. At both 2,048 and 4,096 output
-tokens, seven answers were graded correct and three were truncated/ungraded.
-Those saved records are analyzed separately from the internal test. They do not
-establish final benchmark accuracy.
-
-The existing evaluation is **Qwen only on all 1,118 internal-test questions**.
-Its launcher, resumability, and analysis notebook are prepared. Check each run
-manifest for current completion status. Twelve earlier targeted analysis/resume checks
-previously passed using synthetic fixtures. The entire pytest suite was not
-rerun during that validation, and no router has been fitted.
-
-The earlier project `.venv` has been removed at the user's request. Everything
-uses the existing Conda environment named **finalProject**. No packages have
-been installed into that environment during this code-writing step.
+Dense retrieval's measured accuracy change depends on the generation budget.
+The uncapped internal-test run was added after observing truncation in the
+capped run. The study uses Hendrycks validation to compare retrieval methods and
+fit routing thresholds. Research validation runs, annotation, policy fitting,
+and new held-out evaluations are pending. R4 uses the frozen BGE cross-encoder.
+The [R4 setup](docs/research_workflow.md#install-the-r4-cross-encoder) installs
+and registers its pinned checkpoint in the local model store.
+The [Slurm pilot command](docs/research_workflow.md#submit-the-r0-r3-and-r4-pilot)
+runs setup, the three validation runs, and the comparison report in one GPU job.
 
 ## Current workflow: complete Qwen No-RAG evaluation and notebook
 
@@ -52,7 +43,7 @@ In your existing GPU terminal, using the same window:
 ```bash
 conda activate finalProject
 cd "$HOME/592finalProject"
-bash scripts/run_no_rag_baseline.sh
+bash scripts/run_no_rag.sh internal-test
 ```
 
 This selects `configs/no_rag_internal_test.yaml`: all 1,118 internal-test
@@ -75,20 +66,19 @@ An allocated job may end before all questions finish. To stop cleanly between
 answers after a chosen session budget, use:
 
 ```bash
-bash scripts/run_no_rag_baseline.sh --time-budget-minutes 50
+bash scripts/run_no_rag.sh internal-test --time-budget-minutes 50
 ```
 
 It completes the current answer, writes a `partial` manifest, and exits. Run the
-same command in a later GPU allocation to continue. The session budget is not a
-change to the experimental condition. For batch execution from one login
-terminal, `slurm/no_rag_internal_test.sbatch` provides a one-hour GPU job with a
-50-minute session budget; select your actual account and partition at submission.
-There is no automatic resubmission or scheduler polling loop.
+same command in a later GPU allocation to continue. For batch execution, pass
+`bash scripts/run_no_rag.sh internal-test --time-budget-minutes 50` to
+`slurm/run.sbatch` with your account and GPU partition. Export
+`LLM_PROJECT="$PWD"` from the checkout before submitting.
 
 After execution, refresh the notebook:
 
 ```bash
-python scripts/build_no_rag_notebook.py --execute
+python -m math_rag notebook --execute
 ```
 
 Open `notebooks/no_rag_analysis.ipynb` in your notebook editor with the
@@ -131,8 +121,8 @@ truncated mid-solution. A second run with no output-token cap (generation stops
 when the model finishes or the 32,768-token context fills) is kept fully separate:
 
 ```bash
-bash scripts/run_no_rag_baseline.sh --uncapped            # or: sbatch ... slurm/no_rag_internal_test.sbatch --uncapped
-python scripts/build_no_rag_notebook.py --uncapped --execute
+bash scripts/run_no_rag.sh internal-test --uncapped
+python -m math_rag notebook --uncapped --execute
 ```
 
 | | Capped (original) | Uncapped |
@@ -157,7 +147,7 @@ Run these commands yourself when ready:
 ```bash
 conda activate finalProject
 cd "$HOME/592finalProject"
-python scripts/download_data.py --config configs/pilot.yaml
+python -m math_rag download --config configs/default.yaml
 ```
 
 The downloader requires `huggingface_hub` and `PyYAML`. If either is missing,
@@ -170,9 +160,9 @@ python -m pip install huggingface_hub PyYAML
 To download one source at a time:
 
 ```bash
-python scripts/download_data.py --source hendrycks
-python scripts/download_data.py --source math500
-python scripts/download_data.py --source proofwiki
+python -m math_rag download --config configs/default.yaml --source hendrycks
+python -m math_rag download --config configs/default.yaml --source math500
+python -m math_rag download --config configs/default.yaml --source proofwiki
 ```
 
 Sources:
@@ -193,7 +183,7 @@ An existing file that fails the recorded checksum is preserved for inspection.
 
 If a source requires authentication, use `hf auth login` interactively and
 complete the source's access requirements. Do not put tokens in source code.
-GSM8K is deliberately deferred.
+The research runbook documents separate local imports for GSM8K and SUM.
 
 ## Install research dependencies when ready
 
@@ -202,9 +192,9 @@ Use the existing environment, not a new environment or the Conda base:
 ```bash
 conda activate finalProject
 cd "$HOME/592finalProject"
-python -m pip install -e '.[dev,retrieval]'
+python -m pip install -e '.[dev,retrieval,analysis]'
 python -m pytest
-python scripts/smoke.py --config configs/smoke.yaml
+python -m math_rag smoke --config configs/smoke.yaml
 python -m pip freeze > configs/environment.lock.txt
 ```
 
@@ -223,7 +213,7 @@ If answer-equivalence tests return `correct: null`, run the local grader
 diagnostic before preparing baseline jobs:
 
 ```bash
-python scripts/check_grader.py
+python -m math_rag check-grader
 ```
 
 It prints the active interpreter, Conda prefix, parser dependency versions, and
@@ -257,7 +247,9 @@ sacctmgr -nP show associations where user="$USER" format=Cluster,Account,Partiti
 sinfo -o '%P %a %l %D %G'
 export GL_ACCOUNT="YOUR_VALID_ACCOUNT"
 export GL_CPU_PARTITION="YOUR_ALLOWED_CPU_PARTITION"
-sbatch --account="$GL_ACCOUNT" --partition="$GL_CPU_PARTITION" slurm/prepare_data.sbatch
+export LLM_PROJECT="$PWD"
+sbatch --account="$GL_ACCOUNT" --partition="$GL_CPU_PARTITION" --gres=none slurm/run.sbatch \
+  python -m math_rag prepare --config configs/default.yaml
 ```
 
 Run scheduler lookups once, not in polling loops. Account/partition values above
@@ -301,7 +293,7 @@ a guarantee that all paraphrased benchmark contamination has been found.
 
 ```bash
 export MODEL_STORE_ROOT="$HOME/models"
-python scripts/register_models.py
+python -m math_rag register-models --config configs/default.yaml
 ```
 
 The registration command reads the existing GGUF files and Hugging Face local
@@ -345,7 +337,8 @@ Install CMake/Ninja into `finalProject` if needed before submitting a build.
 module spider cuda/12.8.2
 export CUDA_MODULE="cuda/12.8.2"       # select a module compatible with the node/driver
 export GL_GPU_PARTITION="YOUR_ALLOWED_GPU_PARTITION"
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/build_backend.sbatch
+export LLM_PROJECT="$PWD"
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch bash scripts/setup_inference.sh
 ```
 
 Use any compiler prerequisite reported by the module system. The script compiles
@@ -394,11 +387,11 @@ disabled by default; Phi retains intrinsic reasoning. Settings are recorded.
 First explicitly download the embedding model; inference/index loading is local-only:
 
 ```bash
-python scripts/download_embedding.py
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/build_index.py --config configs/pilot.yaml
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/inspect_retrieval.py --config configs/pilot.yaml --limit 10
+python -m math_rag download-embedding --config configs/default.yaml
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag index --config configs/pilot.yaml
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag inspect-retrieval --config configs/pilot.yaml --limit 10
 ```
 
 The embedding download lives under `$MODEL_STORE_ROOT/embeddings/` and has a pinned
@@ -419,16 +412,16 @@ documented truncation behavior. Top-k is fixed at four for the initial condition
 Start with Qwen and ten training questions:
 
 ```bash
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/run_system.py --config configs/pilot.yaml --system S0 --limit 10 \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag run --config configs/pilot.yaml --system S0 --limit 10 \
   --output-dir artifacts/runs/qwen-s0-smoke
 ```
 
 Then run both branches on the identical 50-question training pilot:
 
 ```bash
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/generate_paired.py --config configs/pilot.yaml \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag paired --config configs/pilot.yaml \
   --output-dir artifacts/runs/qwen-paired-pilot
 ```
 
@@ -472,7 +465,7 @@ The initial 10-question Qwen S0 run saved in `artifacts/runs/qwen-s0-smoke` used
 the separate `configs/pilot-long.yaml` configuration allows 4,096 output tokens:
 
 ```bash
-python scripts/run_system.py --config configs/pilot-long.yaml --system S0 \
+python -m math_rag run --config configs/pilot-long.yaml --system S0 \
   --limit 10 --live --output-dir artifacts/runs/qwen-s0-smoke-4096
 ```
 
@@ -488,11 +481,11 @@ Only expand after the small pilot passes software, retrieval, parsing, and
 label-feasibility checks. Example training/validation generation commands:
 
 ```bash
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/generate_paired.py --config configs/full.yaml \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag paired --config configs/full.yaml \
   --output-dir artifacts/runs/qwen-train
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/generate_paired.py --config configs/full.yaml \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag paired --config configs/full.yaml \
   --records data/splits/validation.jsonl --limit 200 \
   --output-dir artifacts/runs/qwen-validation
 ```
@@ -500,7 +493,7 @@ sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sba
 Then, in an appropriate CPU compute allocation:
 
 ```bash
-python scripts/train_router.py --config configs/pilot.yaml \
+python -m math_rag train-router --config configs/pilot.yaml \
   --train-labels artifacts/runs/qwen-train/labels/labels.jsonl \
   --validation-labels artifacts/runs/qwen-validation/labels/labels.jsonl
 ```
@@ -519,8 +512,8 @@ stores the complete fitted pipeline, threshold, feature schema, and label/model/
 index provenance; the validation sidecar records all candidate operating points.
 
 ```bash
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/run_system.py --config configs/pilot.yaml --system S2 \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag run --config configs/pilot.yaml --system S2 \
   --records data/splits/internal_test.jsonl --limit 100 --live \
   --output-dir artifacts/runs/qwen-s2-internal-test
 ```
@@ -533,13 +526,13 @@ recorded only when retrieval is selected.
 ## Evaluation handoff
 
 ```bash
-python scripts/export_eval.py --run-dir artifacts/runs/qwen-paired-pilot \
+python -m math_rag export --config configs/default.yaml --run-dir artifacts/runs/qwen-paired-pilot \
   --output-dir artifacts/evaluation/qwen-pilot
 ```
 
 This joins existing runtime/scoring records into JSONL, CSV, and Parquet. It does
 not recompute correctness or choose evaluation definitions. See
-`docs/evaluation_schema.md` for fields and timing conventions. The project team can use the
+`docs/code_walkthrough.md` for fields and timing conventions. The project team can use the
 exports for accuracy, latency, token consumption, retrieval rate, and failure
 analysis, with unsupported scoring and exclusions accounted for explicitly.
 
@@ -547,15 +540,16 @@ Freeze code, checkpoints, prompts, settings, index, router, and threshold before
 final MATH-500 evaluation. Only then explicitly enable a single-system final run:
 
 ```bash
-sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run_gpu.sbatch \
-  scripts/run_system.py --config configs/pilot.yaml --system S0 \
+sbatch --account="$GL_ACCOUNT" --partition="$GL_GPU_PARTITION" slurm/run.sbatch \
+  python -m math_rag run --config configs/pilot.yaml --system S0 \
   --records data/splits/math500.jsonl --limit 500 --allow-heldout --live \
   --output-dir artifacts/runs/qwen-s0-math500-final
 ```
 
 The explicit held-out flag is an operational guard, not automated proof that a
 research configuration has been frozen. Do not use results to change settings.
-Random/confidence routers, oracle diagnostics, and GSM8K are deferred.
+The research workflow adds a matched random control, confidence-based policies,
+and GSM8K evaluation.
 
 ## Relevant sources
 

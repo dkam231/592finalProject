@@ -1,0 +1,7 @@
+# Change the parent to the validation-selected hybrid condition before comparison.
+# When extending R4, also set retrieval.reranker.enabled: true.
+extends: research_r3.yaml
+retrieval:
+  method: R6
+  expansion:
+    max_tokens: 96

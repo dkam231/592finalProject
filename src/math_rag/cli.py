@@ -11,16 +11,18 @@ import uuid
 
 from .config import PROJECT_ROOT, load_config, project_path
 from .io import read_json, read_jsonl, write_json
+from .research_workflow import SYSTEMS, add_research_parser
 
 OPERATIONS = {
     "download": "Download and checksum the configured datasets",
     "download-model": "Download a pinned GGUF checkpoint and register it",
     "download-embedding": "Download and checksum the frozen BGE embedding model",
+    "download-reranker": "Install and checksum the pinned BGE cross-encoder for R4",
     "register-models": "Verify GGUF files already present in the model store",
     "prepare": "Normalize verified datasets, audit overlap, and create splits",
     "index": "Build the local ProofWiki retrieval index",
     "inspect-retrieval": "Inspect evidence returned for development questions",
-    "run": "Run one of S0, S1, or S2, optionally resuming saved answers",
+    "run": "Run an S0–S2 or B0–B8 system, optionally resuming saved answers",
     "paired": "Run S0 and S1 on the same development questions",
     "smoke": "Check the pipeline using offline synthetic fixtures",
     "labels": "Create router labels from paired development runs",
@@ -43,7 +45,7 @@ def build_parser():
         command.add_argument("--revision")
         command.add_argument("--records")
         command.add_argument("--limit", type=int)
-        command.add_argument("--system", choices=["S0", "S1", "S2"], default="S0")
+        command.add_argument("--system", choices=("S0", "S1", "S2", *SYSTEMS), default="S0")
         command.add_argument("--run-dir")
         command.add_argument("--train-labels", default="artifacts/labels/train/labels.jsonl")
         command.add_argument("--validation-labels", default="artifacts/labels/validation/labels.jsonl")
@@ -64,6 +66,7 @@ def build_parser():
     audit.add_argument("--seed", type=int, default=592)
     audit.add_argument("--regrade", action="store_true",
                        help="Recompute completed-answer grades in separate audit files")
+    add_research_parser(commands)
     return parser
 
 
@@ -72,6 +75,9 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     command = args.command.replace("-", "_")
+    if command == "research":
+        from .research_workflow import run_research
+        return run_research(args)
     if command == "notebook":
         from .notebook import generate_notebook
         return generate_notebook(args)
@@ -110,6 +116,9 @@ def main(argv=None):
     elif command == "download_embedding":
         from .download import download_embedding
         print(download_embedding()["local_dir"])
+    elif command == "download_reranker":
+        from .download import download_reranker
+        print(download_reranker(args.revision)["local_dir"])
     elif command == "register_models":
         from .registry import register_models
         register_models([args.model] if args.model else None, args.revision)
@@ -127,8 +136,10 @@ def main(argv=None):
     elif command == "inspect_retrieval":
         from .data import load_problems
         from .io import write_jsonl
-        from .retrieval import Retriever
-        retriever = Retriever(config["retrieval"])
+        from .retrieval_methods import make_retriever
+        if config["retrieval"].get("method") == "R6":
+            parser.error("Use run --system S1 for R6 to generate the expansion with the frozen solver")
+        retriever = make_retriever(config["retrieval"])
         matches = []
         for problem in load_problems(project_path(config["data"]["records"]), args.limit or 10):
             documents, timings = retriever.search(problem["question"], config["retrieval"]["top_k"])
@@ -144,6 +155,8 @@ def main(argv=None):
         from .retrieval import build_index
         if command == "smoke" and config["model"]["backend"] == "fake":
             build_index(config)
+        if command == "paired" and config["retrieval"].get("method"):
+            parser.error("For research retrieval use separate S0 and S1 runs and research router-features")
         systems = ["S0", "S1"] if command in ("paired", "smoke") else [args.system]
         output = run_experiment(config, systems, args.output_dir, args.resume,
                                 args.time_budget_minutes)

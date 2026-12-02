@@ -5,6 +5,7 @@ The server runs on loopback, reports actual usage, and is closed after the run.
 FakeMathSolver is restricted to synthetic plumbing tests.
 """
 from dataclasses import asdict
+from http import HTTPStatus
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 from .config import PROJECT_ROOT
@@ -136,10 +138,17 @@ class LlamaCppMathSolver:
                 if self.process.poll() is not None:
                     raise RuntimeError(f"llama-server exited. Inspect {self.log_path}")
                 try:
-                    if self.request("/health").get("status") == "ok":
+                    health = self.request("/health", timeout=5)
+                except urllib.error.HTTPError as error:
+                    if error.code != HTTPStatus.SERVICE_UNAVAILABLE:
+                        raise
+                except urllib.error.URLError as error:
+                    if not isinstance(error.reason, ConnectionRefusedError):
+                        raise
+                else:
+                    if health.get("status") == "ok":
                         break
-                except Exception:
-                    pass
+                    raise RuntimeError(f"Unexpected llama-server health response: {health!r}")
                 if time.monotonic() >= next_status:
                     print(f"[model] Waiting for startup "
                           f"({time.monotonic() - waiting_started:.0f}s elapsed)... "

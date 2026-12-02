@@ -38,10 +38,19 @@ dist/
 .idea/
 /configs/environment.lock.txt
 
-# Keep YAML and JSON files local.
+# Keep local YAML and JSON files out of Git.
 *.yaml
 *.yml
 *.json
 *.jsonl
 *.json5
 *.ndjson
+!/configs/rag_eval_*.yaml
+!/configs/default.yaml
+!/configs/smoke.yaml
+!/configs/pilot*.yaml
+!/configs/full.yaml
+!/configs/no_rag_*.yaml
+!/configs/research_*.yaml
+!/tests/fixtures/documents.jsonl
+!/tests/fixtures/problems.jsonl

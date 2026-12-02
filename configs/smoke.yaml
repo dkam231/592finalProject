@@ -1,0 +1,13 @@
+# Offline plumbing checks using ten synthetic questions, fake solver/embeddings.
+# Fixture outputs cannot be used as research accuracy or inference measurements.
+extends: default.yaml
+data:
+  records: tests/fixtures/problems.jsonl
+  split: fixture
+model:
+  backend: fake
+retrieval:
+  backend: fake
+  index_dir: indexes/fixture
+experiment:
+  limit: 10

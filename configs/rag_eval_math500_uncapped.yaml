@@ -1,0 +1,5 @@
+# Match the uncapped Qwen MATH-500 condition.
+extends: no_rag_math500_uncapped.yaml
+retrieval:
+  device: cpu
+  index_dir: indexes/proofwiki-cpu

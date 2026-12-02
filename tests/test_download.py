@@ -65,3 +65,43 @@ def test_metadata_failure_can_be_retried(tmp_path, monkeypatch):
     manifest = read_json(tmp_path / "data/manifests/downloads.json")
     assert manifest["fixture"]["dataset_id"] == "fixture/repository"
     assert manifest["fixture"]["status"] == "failed"
+
+
+def test_reranker_installation_resumes_and_resolves_offline(tmp_path, monkeypatch):
+    from math_rag.cli import main
+    from math_rag.retrieval_methods import local_reranker
+
+    calls = []
+    monkeypatch.setenv("MODEL_STORE_ROOT", str(tmp_path))
+
+    def snapshot(repo_id, *, revision, local_dir, allow_patterns, max_workers):
+        calls.append((repo_id, revision))
+        assert repo_id == download.RERANKER_MODEL
+        assert revision == download.RERANKER_REVISION
+        assert sorted(allow_patterns) == sorted(download.RERANKER_FILES)
+        directory = Path(local_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        if len(calls) == 1:
+            raise ConnectionError("interrupted fixture transfer")
+        for filename in allow_patterns:
+            data = ('{"architectures":["XLMRobertaForSequenceClassification"]}'
+                    if filename == "config.json" else "fixture bytes")
+            (directory / filename).write_text(data)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot))
+    with pytest.raises(ConnectionError):
+        main(["download-reranker", "--config", "configs/research_r4.yaml"])
+    manifest = tmp_path / "manifests" / "reranker.json"
+    assert read_json(manifest)["status"] == "pending"
+    main(["download-reranker", "--config", "configs/research_r4.yaml"])
+    installed = read_json(manifest)
+    assert installed["status"] == "downloaded"
+    assert local_reranker({}) == Path(installed["local_dir"])
+    assert download.download_reranker() == installed
+    with pytest.raises(ValueError, match="pinned"):
+        download.download_reranker("a" * 40)
+    weights = Path(installed["local_dir"]) / "model.safetensors"
+    weights.write_text("corrupt fixture")
+    with pytest.raises(RuntimeError, match="checksum"):
+        download.download_reranker()
+    assert len(calls) == 2

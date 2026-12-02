@@ -21,6 +21,15 @@ def _load_verifier():
     return parse, verify
 
 
+def _timeout_error():
+    # Math-Verify's TimeoutException derives from BaseException, so ``except Exception`` misses it.
+    try:
+        from math_verify.errors import TimeoutException
+    except Exception:
+        return Exception
+    return TimeoutException
+
+
 def require_grader_ready():
     """Reject an unusable grader before loading an expensive solver/index."""
     for prediction, gold, expected in (("0.5", "1/2", True), ("3", "4", False)):
@@ -110,7 +119,7 @@ def grade_answer(prediction, gold):
         correct = bool(verify(gold_parsed, pred_parsed, timeout_seconds=3,
                               raise_on_error=True))
         return dict(base, correct=correct, scoring_success=True, scoring_mode="math_verify")
-    except Exception as error:
+    except (Exception, _timeout_error()) as error:
         return dict(base, scoring_error=f"{type(error).__name__}: {error}")
 
 

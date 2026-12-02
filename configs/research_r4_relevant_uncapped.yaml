@@ -1,0 +1,11 @@
+extends: research_r4_relevant.yaml
+model:
+  context_size: 32768
+generation:
+  max_tokens: null
+retrieval:
+  evidence:
+    top_k: 2
+    max_context_tokens: 800
+  relevance:
+    retry_without_evidence: true

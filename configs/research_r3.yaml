@@ -1,0 +1,3 @@
+extends: research_validation.yaml
+retrieval:
+  method: R3

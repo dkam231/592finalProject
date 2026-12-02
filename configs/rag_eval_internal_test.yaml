@@ -1,0 +1,5 @@
+# S1 uses the same Qwen and Hendrycks-Math internal-test condition as S0.
+extends: no_rag_internal_test.yaml
+retrieval:
+  device: cpu
+  index_dir: indexes/proofwiki-cpu

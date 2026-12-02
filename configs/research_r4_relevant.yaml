@@ -1,0 +1,5 @@
+# Initial relevance cutoff on the frozen BGE reranker's raw logit scale.
+extends: research_r4.yaml
+retrieval:
+  relevance:
+    min_reranker_score: 0.0

@@ -1,0 +1,27 @@
+# Qwen capped condition shared with historical S0/S1. Start on the fixed pilot.
+extends: rag_eval_internal_test.yaml
+data:
+  split: validation
+  records: data/splits/research_validation_150.jsonl
+experiment:
+  live: false
+  allow_heldout: false
+retrieval:
+  baseline_index_dir: indexes/proofwiki-cpu
+  cache_dir: artifacts/research/cache
+  prompt: compact
+  bm25:
+    k1: 1.5
+    b: 0.75
+    candidate_k: 30
+  hybrid:
+    dense_candidate_k: 30
+    sparse_candidate_k: 30
+    rrf_constant: 60
+    fused_candidate_k: 30
+    final_top_k: 4
+  evidence:
+    top_k: 4
+    max_context_tokens: 1200
+    max_proof_chunks_per_theorem: 1
+    deduplicate_theorems: true

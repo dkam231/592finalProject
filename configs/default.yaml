@@ -1,0 +1,54 @@
+# Shared defaults inherited by the smaller experiment-specific YAML files.
+seed: 592
+# Data provenance, deterministic split fractions, and overlap-audit settings.
+data:
+  split: pilot
+  records: data/splits/pilot.jsonl
+  train_fraction: 0.70
+  validation_fraction: 0.15
+  pilot_size: 50
+  near_duplicate_threshold: 96
+  sources:
+    hendrycks: PrimeIntellect/Hendrycks-Math
+    math500: HuggingFaceH4/MATH-500
+    proofwiki: avewright/proofwiki-math
+# Frozen GGUF backend: context_size covers the prompt and generated response.
+model:
+  backend: llama_cpp
+  name: qwen
+  context_size: 8192
+  qwen_thinking: false
+# Shared decoding settings; max_tokens caps generated tokens, not question count.
+generation:
+  max_tokens: 2048
+  temperature: 0.0
+  top_p: 1.0
+  top_k: 0
+  min_p: 0.0
+  repeat_penalty: 1.0
+# Used by S1/S2 only. S0 does not load this encoder or index.
+retrieval:
+  backend: sentence_transformers
+  embedding_id: BAAI/bge-small-en-v1.5
+  device: cuda
+  index_dir: indexes/proofwiki
+  top_k: 4
+  chunk_tokens: 384
+  chunk_overlap: 50
+  batch_size: 32
+  query_prefix: 'Represent this sentence for searching relevant passages: '
+# Future S2 classifier artifact and training/validation selection settings.
+router:
+  artifact: artifacts/routers/router.joblib
+  feature_version: question-v1
+  C_candidates: [0.1, 1.0, 10.0]
+  min_positive_train: 5
+  min_negative_train: 5
+  retrieval_cost_penalty: 0.0
+  threshold_rule: validation_accuracy_minus_retrieval_penalty
+# limit selects a prefix; null selects all rows. live bypasses generation replay.
+experiment:
+  limit: 50
+  cache_dir: artifacts/generations
+  live: false
+  allow_heldout: false

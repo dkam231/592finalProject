@@ -1,0 +1,5 @@
+# S1 uses the same capped Qwen MATH-500 condition as S0.
+extends: no_rag_math500.yaml
+retrieval:
+  device: cpu
+  index_dir: indexes/proofwiki-cpu

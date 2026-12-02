@@ -424,6 +424,70 @@ model loading/warmup separately from per-answer timing.
 
 ## Run retrieval and adaptive benchmarks
 
+The S1 evaluation uses Qwen with ProofWiki retrieval for the same four
+conditions as the saved S0 evaluation. Each S1 config inherits the matching S0
+dataset, generation settings, and context window.
+
+| Condition | Dataset | Questions | Output budget | Context window |
+| --- | --- | ---: | --- | ---: |
+| `internal-test` | Hendrycks-Math internal test | 1,118 | 2,048 tokens | 8,192 |
+| `internal-test-uncapped` | Hendrycks-Math internal test | 1,118 | Uncapped | 32,768 |
+| `math500` | MATH-500 | 500 | 2,048 tokens | 8,192 |
+| `math500-uncapped` | MATH-500 | 500 | Uncapped | 32,768 |
+
+Run these commands from the repository root.
+The batch script uses the `finalProject` interpreter by default. For another
+environment, set `RAG_PYTHON` to its absolute Python path. The BGE encoder runs
+on CPU and uses `indexes/proofwiki-cpu/`. Qwen generation uses the V100.
+The setup uses the CPU build of Torch. [PyTorch installation options](https://pytorch.org/get-started/previous-versions/)
+
+```bash
+# One-time setup from a network-enabled node.
+export RAG_PYTHON="${RAG_PYTHON:-$HOME/.conda/envs/finalProject/bin/python}"
+"$RAG_PYTHON" -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+"$RAG_PYTHON" -m pip install --no-cache-dir -e '.[retrieval]'
+"$RAG_PYTHON" -m math_rag download-embedding --config configs/rag_eval_internal_test.yaml
+
+mkdir -p artifacts/logs
+sbatch slurm/rag_eval.sbatch
+```
+
+One submission builds the ProofWiki index if needed and runs all four
+conditions in order. When the allocation's time budget expires between
+answers, the job asks Slurm to requeue it. It continues from the saved answers
+and skips inference for completed conditions. After an interruption that
+leaves the job stopped, submit the same command to resume. Setup and runtime
+errors stop the job and are recorded in the logs. [Slurm requeue documentation](https://slurm.schedmd.com/scontrol.html)
+
+You can also build the index in a CPU allocation or run one named condition.
+A named condition builds the index first if it is missing.
+
+```bash
+sbatch --partition=standard --gres=none slurm/rag_eval.sbatch index
+# Once the index job succeeds, select a single condition.
+sbatch slurm/rag_eval.sbatch internal-test
+```
+
+S1 writes each condition to `artifacts/runs/qwen-s1-<condition>/`. Slurm logs
+are named `artifacts/logs/qwen-s1-eval-<job-id>.out` and
+`artifacts/logs/qwen-s1-eval-<job-id>.err`. The launcher uses
+`cse592f26_class` with the `class` QoS on the `gpu` partition. The default
+request is one V100 for eight hours, with up to 7 hours 30 minutes shared
+across the conditions in each allocation. The launcher uses Slurm's end time
+to leave cleanup time even with shorter `--time` requests.
+`RAG_TIME_BUDGET_MINUTES` can lower the shared budget. Resubmit a named condition
+if its manifest shows `partial`.
+
+The launcher checks the retrieval dependencies and BGE model before starting a
+Slurm job step. A runtime error records the failing question and exits with a
+nonzero status. To queue an evaluation behind a new index job, use an
+`afterok` dependency. Slurm cancels the dependent job if the index job fails.
+
+```bash
+index_job=$(sbatch --parsable --partition=standard --gres=none slurm/rag_eval.sbatch index) &&
+  sbatch --dependency="afterok:${index_job%%;*}" slurm/rag_eval.sbatch internal-test
+```
+
 For S1/S2, prepare the frozen embedding model explicitly in a network-enabled
 environment:
 

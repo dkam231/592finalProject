@@ -1,0 +1,10 @@
+# Uncapped variant of the Qwen No-RAG internal-test condition.
+# max_tokens: null sends no output cap, so generation stops only when the model
+# finishes or the context window fills (finish_reason "length" => still ungraded).
+# context_size is raised so long solutions have room. Everything else matches
+# no_rag_internal_test.yaml. Use a separate run directory; it is a new condition.
+extends: no_rag_internal_test.yaml
+model:
+  context_size: 32768
+generation:
+  max_tokens: null

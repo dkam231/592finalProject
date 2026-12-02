@@ -13,6 +13,10 @@ from .config import PROJECT_ROOT
 from .io import file_hash, read_json, write_json
 
 DATA_PATTERNS = ("*.parquet", "*.json", "*.jsonl", "*.csv", "*.arrow")
+RERANKER_MODEL = "BAAI/bge-reranker-base"
+RERANKER_REVISION = "2cfc18c9415c912f9d8155881c133215df768a70"
+RERANKER_FILES = ("config.json", "model.safetensors", "sentencepiece.bpe.model",
+                  "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json")
 
 
 @contextmanager
@@ -153,6 +157,44 @@ def download_embedding():
         entry["files"] = [{"path": name, "size_bytes": (directory / name).stat().st_size,
                            "sha256": file_hash(directory / name)}
                           for name in entry["selected_files"]]
+        entry["status"] = "downloaded"
+        write_json(manifest_path, entry)
+        return entry
+
+
+def download_reranker(revision=None):
+    """Explicitly install the frozen R4 cross-encoder and record local checksums."""
+    import re
+
+    from .registry import store_root
+
+    root = store_root()
+    manifest_path = root / "manifests/reranker.json"
+    with download_lock(manifest_path.with_suffix(".lock")):
+        entry = read_json(manifest_path) if manifest_path.exists() else {}
+        if entry and (entry["model_id"] != RERANKER_MODEL or
+                      revision is not None and revision != entry["revision"]):
+            raise ValueError("Requested reranker differs from the pinned model store entry")
+        if entry.get("status") == "downloaded":
+            if not files_valid(Path(entry["local_dir"]), entry["files"]):
+                raise RuntimeError("Existing reranker files fail checksum verification")
+            return entry
+
+        pinned = entry.get("revision") or revision or RERANKER_REVISION
+        if not re.fullmatch(r"[0-9a-f]{40}", pinned):
+            raise ValueError("Reranker revision must be a full Hugging Face commit SHA")
+        directory = root / "rerankers" / "bge-reranker-base" / pinned
+        entry = {"model_id": RERANKER_MODEL, "revision": pinned,
+                 "local_dir": str(directory), "status": "pending"}
+        write_json(manifest_path, entry)
+
+        from huggingface_hub import snapshot_download
+
+        print(f"Downloading {RERANKER_MODEL}@{pinned}", flush=True)
+        snapshot_download(RERANKER_MODEL, revision=pinned, local_dir=str(directory),
+                          allow_patterns=list(RERANKER_FILES), max_workers=2)
+        entry["files"] = [{"path": name, "size_bytes": (directory / name).stat().st_size,
+                           "sha256": file_hash(directory / name)} for name in RERANKER_FILES]
         entry["status"] = "downloaded"
         write_json(manifest_path, entry)
         return entry

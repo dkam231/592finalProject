@@ -1,0 +1,8 @@
+# Control for formatting: use the original four dense candidates without parent deduplication.
+extends: research_r1.yaml
+retrieval:
+  hybrid:
+    dense_candidate_k: 4
+  evidence:
+    max_context_tokens: 4096
+    deduplicate_theorems: false

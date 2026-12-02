@@ -1,0 +1,9 @@
+# Set up the pinned BGE checkpoint explicitly with math-rag download-reranker.
+extends: research_r3.yaml
+retrieval:
+  method: R4
+  reranker:
+    candidate_k: 20
+    device: cpu
+    batch_size: 16
+    max_length: 512

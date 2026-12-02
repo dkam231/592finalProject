@@ -1,0 +1,7 @@
+# Match the internal-test uncapped condition on the separate held-out benchmark.
+# Fix this choice before evaluating MATH-500; never choose it from benchmark scores.
+extends: no_rag_math500.yaml
+model:
+  context_size: 32768
+generation:
+  max_tokens: null

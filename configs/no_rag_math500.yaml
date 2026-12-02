@@ -1,0 +1,16 @@
+# Held-out evaluation condition for MATH-500.
+# Keep prompts/decoding/checkpoint fixed when comparing against internal runs.
+extends: default.yaml
+data:
+  split: math500
+  records: data/splits/math500.jsonl
+model:
+  backend: llama_cpp
+  name: qwen
+generation:
+  max_tokens: 2048
+experiment:
+  limit: null
+  live: true
+  allow_heldout: true
+  stop_on_runtime_error: true

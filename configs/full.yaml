@@ -1,0 +1,7 @@
+# A larger development run: up to 1,000 training questions, not the full test.
+extends: default.yaml
+data:
+  records: data/splits/train.jsonl
+  split: train
+experiment:
+  limit: 1000

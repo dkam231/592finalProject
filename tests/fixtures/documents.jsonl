@@ -1,0 +1,2 @@
+{"document_id":"fixture:addition","source":"fixture","source_revision":"fixture-v1","title":"Addition","statement":"Adding one to an integer gives its successor.","proof":"For a nonnegative integer n, n plus one is its successor by definition.","categories":["Arithmetic"],"url":null}
+{"document_id":"fixture:commutativity","source":"fixture","source_revision":"fixture-v1","title":"Commutativity","statement":"Integer addition is commutative.","proof":"For integers a and b, a + b = b + a.","categories":["Algebra"],"url":null}

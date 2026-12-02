@@ -76,3 +76,18 @@ def test_verification_exception_is_not_a_wrong_answer(monkeypatch):
     assert result["correct"] is None
     assert not result["scoring_success"]
     assert "synthetic verification timeout" in result["scoring_error"]
+
+
+def test_math_verify_timeout_is_ungraded_not_a_crash(monkeypatch):
+    # TimeoutException derives from BaseException; it once escaped grade_answer and killed a run.
+    from math_verify.errors import TimeoutException
+
+    def verify(*args, **kwargs):
+        raise TimeoutException("Timeout during comparison")
+
+    monkeypatch.setitem(sys.modules, "math_verify", SimpleNamespace(
+        parse=lambda *args, **kwargs: [1], verify=verify))
+    result = grade_answer("0.5", "1/2")
+    assert result["correct"] is None
+    assert not result["scoring_success"]
+    assert "Timeout during comparison" in result["scoring_error"]

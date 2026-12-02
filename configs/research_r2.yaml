@@ -1,0 +1,4 @@
+# BM25 ranks the same chunk metadata used by the legacy dense index.
+extends: research_validation.yaml
+retrieval:
+  method: R2

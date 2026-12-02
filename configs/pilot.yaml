@@ -1,0 +1,2 @@
+# Use shared defaults: 50 training-pilot questions for development.
+extends: default.yaml

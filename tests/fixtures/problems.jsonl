@@ -1,0 +1,10 @@
+{"example_id":"fixture:0","source":"fixture","question":"Compute 0 + 1.","gold_answer":"1"}
+{"example_id":"fixture:1","source":"fixture","question":"Compute 1 + 1. This fixture needs reference.","gold_answer":"2"}
+{"example_id":"fixture:2","source":"fixture","question":"Compute 2 + 1.","gold_answer":"3"}
+{"example_id":"fixture:3","source":"fixture","question":"Compute 3 + 1. This fixture needs reference.","gold_answer":"4"}
+{"example_id":"fixture:4","source":"fixture","question":"Compute 4 + 1.","gold_answer":"5"}
+{"example_id":"fixture:5","source":"fixture","question":"Compute 5 + 1. This fixture needs reference.","gold_answer":"6"}
+{"example_id":"fixture:6","source":"fixture","question":"Compute 6 + 1.","gold_answer":"7"}
+{"example_id":"fixture:7","source":"fixture","question":"Compute 7 + 1. This fixture needs reference.","gold_answer":"8"}
+{"example_id":"fixture:8","source":"fixture","question":"Compute 8 + 1.","gold_answer":"9"}
+{"example_id":"fixture:9","source":"fixture","question":"Compute 9 + 1. This fixture needs reference.","gold_answer":"10"}

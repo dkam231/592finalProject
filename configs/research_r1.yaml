@@ -1,0 +1,4 @@
+# Dense retrieval with the shared compact prompt.
+extends: research_validation.yaml
+retrieval:
+  method: R1

@@ -1,0 +1,9 @@
+# Build the separate theorem index once, then reuse it for both R5 variants.
+extends: research_r3.yaml
+retrieval:
+  method: R5
+  layout: theorems
+  index_dir: indexes/proofwiki-theorems-cpu
+  proof_tokens: 350
+  proof_overlap: 50
+  attach_proofs: false

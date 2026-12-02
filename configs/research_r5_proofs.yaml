@@ -1,0 +1,3 @@
+extends: research_r5.yaml
+retrieval:
+  attach_proofs: true
