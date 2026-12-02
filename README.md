@@ -16,6 +16,23 @@ guide describes the original CLI and launchers. For the retrieval study, router
 training, final evaluation, and report commands, see the
 [research runbook](docs/research_workflow.md).
 
+## Retrieval methods
+
+R0 is the reference condition. Qwen answers the question without searching
+ProofWiki. R1–R6 use the same Qwen model to answer, with different ways of
+finding and ranking ProofWiki evidence.
+
+Consider the example question *“How many ways can eight people sit around a round table?”*
+
+| Method | What it does | How it could handle the example |
+| --- | --- | --- |
+| **R1 · Dense retrieval** | Embeds the question with BGE and uses FAISS to find passages with similar meaning. | Could find *circular permutations* even though that phrase is absent from the question. |
+| **R2 · BM25 keyword search** | Ranks the same passages by word overlap, accounting for term rarity, frequency, and passage length. | Could rank a passage highly because it contains terms such as *round* or *table*. |
+| **R3 · Hybrid retrieval** | Runs dense and BM25 search, then merges their ranked lists with reciprocal rank fusion. | A relevant passage that ranks highly in both searches gets credit from both lists. |
+| **R4 · Cross-encoder reranking** | Takes the top 20 candidates from R3 and uses a BGE cross-encoder to score each question–passage pair. | Could promote a passage that counts circular arrangements above a passage that merely mentions round tables. |
+| **R5 · Theorem-level hybrid retrieval** | Runs dense and BM25 search over whole theorem statements. The sweep leaves optional proof attachments disabled. | Could give Qwen the complete rule for counting arrangements up to rotation. |
+| **R6 · Query expansion** | Makes an extra Qwen call to generate a second search query, searches with both queries, and fuses the rankings. It uses the best hybrid method on validation, which was R5 in this sweep. | Could search for *circular permutations of distinct people up to rotation* alongside the original question. |
+
 ## Results
 
 The R0–R6 sweep is complete on 150 Hendrycks validation questions, 1,118

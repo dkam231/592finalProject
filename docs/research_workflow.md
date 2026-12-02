@@ -257,16 +257,20 @@ before the shared evidence builder selects up to four distinct references.
 
 ## Validate retrieval before fitting routers
 
-| ID | Implementation |
-| --- | --- |
-| R0 | Existing S0 frozen solver. Reuse compatible cached answers. |
-| R1 | Existing S1 dense baseline. The R1 config also measures dense retrieval with the shared compact prompt. |
-| R2 | Okapi BM25 over the same ProofWiki chunk metadata |
-| R3 | Dense and BM25 with reciprocal rank fusion |
-| R4 | R3 with a frozen cross-encoder over the top 20 fused candidates |
-| R4-relevant | R4 with question topic classification, a minimum relevance score, and optional evidence |
-| R5 | Hybrid search over whole theorem statements with optional proof attachment |
-| R6 | Validation-selected hybrid condition plus one frozen-solver query expansion |
+R1–R6 use the same frozen Qwen solver and vary how they select evidence. Use
+*“How many ways can eight people sit around a round table?”* as an illustrative
+question to compare them.
+
+| ID | Implementation | How it could handle the example |
+| --- | --- | --- |
+| R0 | Use the existing S0 solver without retrieval. Compatible saved answers can be reused. | Qwen answers from the question alone. |
+| R1 | Embed the question with BGE and rank ProofWiki passages with FAISS. The sweep uses the shared compact evidence prompt. | Semantic similarity could retrieve *circular permutations* even though that phrase is absent from the question. |
+| R2 | Rank the same ProofWiki chunks and metadata with Okapi BM25, which accounts for term rarity, frequency, and passage length. | A passage containing *round* or *table* could rank highly through word overlap. |
+| R3 | Run dense search and BM25 for the original question, then merge the two lists with reciprocal rank fusion (RRF). | A related passage ranked highly by both searches gets credit from both lists. |
+| R4 | Use a frozen BGE cross-encoder to score each question–passage pair among the top 20 R3 candidates. | The reranker could promote a passage that explains counting circular arrangements above a candidate that merely mentions round tables. |
+| R4-relevant | Add question topic classification and a minimum reranker score to R4. Supply evidence when passages pass those filters. | Topic filtering could retain combinatorics evidence and discard candidates with an unrelated topic. |
+| R5 | Run hybrid search over whole theorem statements. Proof attachment is optional and disabled in the sweep. | The evidence could contain the complete rule for counting arrangements up to rotation. |
+| R6 | Make one additional Qwen call to generate a second search query. Run both queries with the hybrid method selected on validation (R5 in this sweep) and fuse their rankings. | The second query could be *circular permutations of distinct people up to rotation*. |
 
 RRF uses one-based ranks and stable chunk IDs. Traces retain original dense and
 BM25 scores and ranks, fusion scores, and reranker outcomes. The solver tokenizer
