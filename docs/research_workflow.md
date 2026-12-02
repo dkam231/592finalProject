@@ -5,6 +5,120 @@ Exact matching precedes symbolic equivalence. The original S0/S1 prompts,
 generation settings, caches, and run directories are available for replication.
 S2 is the original question-only logistic baseline.
 
+## Benchmark results
+
+Accuracy in these tables is confirmed correct answers divided by all questions
+in the specified split. It includes ungraded attempts in the denominator. The
+scorer accepts normalized exact matches and mathematical equivalence through
+Math-Verify. The completed runs use the frozen Qwen3.5-4B Q4_K_M checkpoint with
+temperature 0 and Qwen thinking disabled.
+
+### Retrieval sweep and vote replays
+
+The R0–R6 sweep completed all seven methods on the fixed 150-question Hendrycks
+validation sample and both held-out splits. It used a 32,768-token context and
+uncapped output. R5 searched whole theorem statements with proof attachment
+disabled. It scored 93.33% on validation and supplied the parent retrieval
+configuration for R6. The vote rows combine saved answers by exact or symbolic
+equivalence. When clusters tie, the earliest method in the selected order wins.
+
+| Method | Hendrycks validation (150) | Hendrycks internal test (1,118) | MATH-500 (500) |
+| --- | ---: | ---: | ---: |
+| R0 · No retrieval | 88.00% | 88.82% | 89.00% |
+| R1 · Dense, compact evidence prompt | 92.67% | 88.10% | 91.00% |
+| R2 · BM25 | 90.67% | 89.27% | 89.60% |
+| R3 · Dense and BM25 with reciprocal rank fusion | 89.33% | 89.18% | 91.60% |
+| R4 · R3 with cross-encoder reranking | 86.67% | 88.64% | 89.80% |
+| R5 · Whole-theorem hybrid retrieval | 93.33% | 87.57% | 90.80% |
+| R6 · R5 with query expansion | 91.33% | 88.64% | 89.20% |
+| Six-method replay, R1–R6 order | 94.67% | 93.65% | 95.80% |
+| Six-method replay, validation-ranked order | 96.00% | 93.74% | 95.60% |
+| Seven-method replay, including R0 | 96.00% | 94.10% | 95.20% |
+
+The 96.00% validation-ranked result is in-sample because the validation scores
+determine the tie-break order. Single-method scores, token usage, and available
+latency are saved in `artifacts/research/r1-r6-sample150/reports/<split>/`. The vote
+summaries and per-question choices are in `artifacts/research/r1-r6-sample150/vote/`.
+
+### Live adaptive voting
+
+The policy ranks the six retrieval methods as **R5, R1, R6, R2, R3, R4** using the
+150 saved validation answers per method. It stops at two equivalent answers, an
+unbeatable lead, or the end of the list. The validation replay of this policy
+scored 96.00% with 2.13 mean voter passes. R0 supplies a paired baseline and
+does not vote. A voter pass is one retrieval-method attempt. R6 can issue an
+additional model call to expand the query.
+
+| MATH-500 condition | Correct | Accuracy | Mean voter passes | Mean total tokens | Mean end-to-end seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| R0 no retrieval | 445/500 | 89.00% | — | 1,501 | 13.66 |
+| Full six-method replay, validation-ranked order | 478/500 | 95.60% | 6 | 14,717 | — |
+| Live adaptive vote | 474/500 | 94.80% | 2.18 | 5,843 | 40.48 |
+
+The live vote gained 34 correct answers and lost 5 against R0. The paired gain
+was **5.8 percentage points** (95% bootstrap interval **3.6 to 8.2 points**,
+exact McNemar **p = 2.43 × 10⁻⁶**). The vote finished after two passes on 440 of
+500 questions. It used 60.3% fewer total tokens than the six-method replay, whose
+token cost sums the saved attempts for all voters. The live run used an NVIDIA A40.
+Source records are `artifacts/research/r1-r6-sample150/adaptive-vote/policy.json`
+and `artifacts/research/r1-r6-sample150/adaptive-vote/math500/summary.json`.
+
+As of the December 2, 2026 snapshot, the live Hendrycks vote had 515 saved
+decisions out of 1,118, and the separate full-validation R0 run had 256 saved
+grades out of 1,117. The table reports only the completed live benchmark. The
+completed Hendrycks voting scores above come from replay.
+
+### Generation budgets and topic-filtered retrieval
+
+These earlier S0/S1 and topic-filtered conditions use separate run directories
+and settings from the R0–R6 sweep. The capped runs used a 2,048-token output cap
+and an 8,192-token context. The uncapped runs used a 32,768-token context and
+terminated when the model finished or filled that window. The uncapped
+internal-test conditions followed the observed truncation in the capped runs.
+
+| Condition | Hendrycks correct | MATH-500 correct | Truncations, Hendrycks / MATH-500 | Mean total tokens, Hendrycks / MATH-500 |
+| --- | ---: | ---: | ---: | ---: |
+| S0 no retrieval, capped | 891/1,118 (79.70%) | 401/500 (80.20%) | 155 / 65 | 871 / 822 |
+| S1 dense, capped | 856/1,118 (76.57%) | 398/500 (79.60%) | 208 / 79 | 2,078 / 2,042 |
+| S0 no retrieval, uncapped | 992/1,118 (88.73%) | 451/500 (90.20%) | 14 / 5 | 1,780 / 1,639 |
+| S1 dense, uncapped | 1,011/1,118 (90.43%) | 456/500 (91.20%) | 10 / 3 | 3,036 / 2,776 |
+| R4-relevant, uncapped | 997/1,118 (89.18%) | 455/500 (91.00%) | 6 / 1 | 2,143 / 1,795 |
+
+On MATH-500, topic filtering reduced the average evidence budget used from
+952 to 185 tokens relative to dense retrieval. The measured retrieval stage
+took about 4.48 seconds on average for the filtered cross-encoder condition
+and 0.027 seconds for dense retrieval. For the original S0/S1 results, use
+`artifacts/runs/qwen-s{0,1}-<benchmark>[-uncapped]/evaluation.jsonl` and
+`runtime.jsonl`. For comparisons with filtered retrieval, use
+`artifacts/research/<benchmark>-uncapped-relevance/table_a_retrieval.csv`.
+
+The early 150-question capped validation pilot scored 82.67% for R0, 52.67% for
+R3, and 48.67% for R4. The separate uncapped relevance pilot scored 92.00% for
+R0 and 91.33% for R4-relevant. The reports are saved under
+`artifacts/research/pilot-r0-r3-r4/` and
+`artifacts/research/validation-uncapped-relevance/`.
+
+### Reproduce the sweep and live vote
+
+After preparing the datasets and checkpoints below, use
+[`scripts/submit_research_sweep.sh`](../scripts/submit_research_sweep.sh) to
+submit the staged sweep. It prepares the fixed validation sample and theorem
+index, snapshots the source, and runs validation before the held-out jobs.
+With completed single-method artifacts, replay the default six-method vote
+locally and fit the early-stopping policy before submitting the live job.
+
+```bash
+export PYTHONPATH="$PWD/src"
+python -m math_rag.research_sweep vote --tie-break validation
+python -m math_rag.adaptive_vote fit
+mkdir -p artifacts/logs
+sbatch slurm/adaptive_vote.sbatch math500
+```
+
+After the live job completes, rebuild its saved summary from `votes.jsonl`
+and `calls.jsonl` with `python -m math_rag.adaptive_vote summarize math500`.
+The artifacts are local outputs covered by `.gitignore`.
+
 ## Data and leakage controls
 
 | Source | Role |
@@ -41,9 +155,10 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 ~~~
 
 The registry resolves Qwen and BGE. The original exact inner-product index has
-55,236 chunk vectors with 384 dimensions. Both sides use normalized embeddings,
-with the saved BGE prefix applied to queries. Runtime verifies the index hashes,
-shape, metric, and chunk IDs.
+55,236 chunk vectors with 384 dimensions, and the theorem index has 20,769
+statement vectors. Both sides use normalized `BAAI/bge-small-en-v1.5`
+embeddings, with the saved BGE prefix applied to queries. Runtime verifies the
+index hashes, shape, metric, and chunk IDs.
 
 ### Submit the R0, R3, and R4 pilot
 
@@ -92,7 +207,7 @@ the original dense comparisons.
 
 ### Evaluate uncapped, topic-filtered retrieval
 
-The improved run uses uncapped generation with a 32,768-token context window.
+The topic-filtered run uses uncapped generation with a 32,768-token context window.
 It includes at most two relevant ProofWiki passages in an 800-token evidence
 budget. If the evidence answer is cut off, unparseable, or explicitly declares
 the question underspecified or contradictory, the solver checks the question
@@ -445,5 +560,6 @@ The reports count the necessary branch tokens and model calls. Always-RAG
 charges the augmented answer only, with expansion when configured. Latency
 summaries distinguish live from replay timing. Figures export to PNG and SVG.
 
-Real retrieval validation, annotated relevance, reviewed Router B data,
-policy fitting, and new held-out benchmarks remain pending.
+Manual relevance annotations, reviewed Router B data, and benchmark results
+for the learned Router A and Router B classifiers remain pending. The adaptive
+vote above uses a separate policy fitted to the completed retrieval sweep.

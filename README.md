@@ -3,9 +3,11 @@
 Can a frozen math solver use its uncertainty to retrieve only when retrieval could
 improve the answer, and ask for clarification when the problem is underspecified?
 The original S0–S2 systems provide the no-retrieval, always-dense, and question-only
-retrieval baselines. The research workflow adds BM25, hybrid ProofWiki retrieval,
-generation-based routing, and post-retrieval abstention. These systems reuse the
-local Qwen3.5-4B Q4_K_M checkpoint and existing mathematical answer scorer.
+retrieval baselines. The research workflow benchmarks BM25, hybrid ProofWiki
+retrieval, cross-encoder reranking, theorem retrieval, and query expansion. An
+adaptive vote runs these methods in validation-ranked order and stops once two
+answers agree or the remaining votes cannot change the winner. The experiments
+use a frozen local Qwen3.5-4B Q4_K_M checkpoint and Math-Verify.
 
 For a file-by-file explanation, the execution flow, and current commands for
 running and extending benchmarks, read
@@ -14,10 +16,35 @@ guide describes the original CLI and launchers. For the retrieval study, router
 training, final evaluation, and report commands, see the
 [research runbook](docs/research_workflow.md).
 
-## Current status
+## Results
 
-The saved Qwen S0 and S1 runs are complete. The counts below come from their
-`evaluation.jsonl` files. Every attempted problem is included in the denominator.
+The R0–R6 sweep is complete on 150 Hendrycks validation questions, 1,118
+Hendrycks internal-test questions, and 500 MATH-500 questions. Accuracy counts
+confirmed correct answers over all questions, including ungraded attempts.
+
+| Sweep condition | Hendrycks internal test | MATH-500 |
+| --- | ---: | ---: |
+| R0 no retrieval | 88.82% | 89.00% |
+| Best single retrieval method | 89.27% (BM25) | 91.60% (hybrid) |
+| Full six-method vote, validation-ranked replay | 93.74% | 95.60% |
+| Live adaptive vote | Incomplete | **94.80%** |
+
+The live vote solved **474/500** MATH-500 questions, up from **445/500** for R0
+(**+5.8 percentage points**, paired 95% bootstrap interval **+3.6 to +8.2**).
+It averaged **2.18 voter passes** and **5,843 tokens** per question. That is
+**60.3% fewer tokens** than the summed cost of the validation-ranked six-method
+replay, which scored 95.60%. The single-pass R0 baseline averaged 1,501 tokens
+and 13.7 seconds per question. The live vote averaged 40.5 seconds.
+
+See the [full benchmark results](docs/research_workflow.md#benchmark-results)
+for all seven retrieval conditions, the other vote orders, token and latency
+costs, and saved artifact locations. The workflow also covers the separate
+question-only and learned routing experiments.
+
+### Original no-retrieval and dense baselines
+
+These earlier S0/S1 comparisons use separate prompts and generation settings
+from the sweep. The counts come from the original `evaluation.jsonl` files.
 
 | Dataset | Output budget | S0 correct | S1 correct | S0 ungraded | S1 ungraded |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -26,17 +53,13 @@ The saved Qwen S0 and S1 runs are complete. The counts below come from their
 | MATH-500 | 2,048 tokens | 401/500 | 398/500 | 65 | 79 |
 | MATH-500 | Uncapped | 451/500 | 456/500 | 5 | 3 |
 
-Dense retrieval's measured accuracy change depends on the generation budget.
-The uncapped internal-test run was added after observing truncation in the
-capped run. The study uses Hendrycks validation to compare retrieval methods and
-fit routing thresholds. Research validation runs, annotation, policy fitting,
-and new held-out evaluations are pending. R4 uses the frozen BGE cross-encoder.
-The [R4 setup](docs/research_workflow.md#install-the-r4-cross-encoder) installs
-and registers its pinned checkpoint in the local model store.
-The [Slurm pilot command](docs/research_workflow.md#submit-the-r0-r3-and-r4-pilot)
-runs setup, the three validation runs, and the comparison report in one GPU job.
+The uncapped internal-test condition was added after observing truncation in the
+capped run. With uncapped generation, topic-filtered reranking scored 91.00%
+on MATH-500 and used 1,795 mean tokens per question. Dense retrieval scored
+91.20% and used 2,776 mean tokens. See the
+[generation-budget and relevance results](docs/research_workflow.md#generation-budgets-and-topic-filtered-retrieval).
 
-## Current workflow: complete Qwen No-RAG evaluation and notebook
+## Reproduce the original Qwen no-retrieval runs
 
 In your existing GPU terminal, using the same window:
 
@@ -475,7 +498,7 @@ it does not regenerate truncated answers in a completed run. More tokens do not
 guarantee a correct or completed answer. All compared branches must use the same
 chosen budget, and decisions about that budget must use development data only.
 
-## Train and run the adaptive router later
+## Train the question-only router (S2)
 
 Only expand after the small pilot passes software, retrieval, parsing, and
 label-feasibility checks. Example training/validation generation commands:

@@ -1,9 +1,9 @@
 # Code walkthrough and benchmark runbook
 
 This guide describes the source currently in this repository and the commands
-to use for future experiments. Run commands from the repository root. Older
-README examples may name individual scripts that have been replaced by
-`python -m math_rag` and `scripts/run_no_rag.sh`; use the commands here.
+to reproduce or extend the experiments. Run commands from the repository root.
+The [research workflow](research_workflow.md#benchmark-results) records the
+completed benchmark results and the local artifacts behind each table.
 
 ## Contents
 
@@ -40,6 +40,12 @@ router settings on development data, then freeze them before evaluation. Report
 internal-test and MATH-500 results separately. Fixture runs test the plumbing;
 their accuracy, timing, and token counts are synthetic.
 
+The retrieval sweep compares seven single-method conditions, R0 through R6.
+The adaptive vote is a separate system that can generate several answers for one
+question. It compares answers by normalized exact match and mathematical
+equivalence, and uses vote agreement to stop early. See the
+[live adaptive vote results](research_workflow.md#live-adaptive-voting).
+
 ## How an answer moves through the code
 
 ```text
@@ -62,8 +68,8 @@ as replay; replay timing is not a fresh inference measurement.
 
 ## Source file reference
 
-Paths below are relative to the repository root. The tables cover every
-current Python module, the launchers, notebooks, and test files.
+Paths below are relative to the repository root. The tables highlight the
+benchmark, retrieval, grading, and reporting entry points.
 
 ### Entry points, settings, and records
 
@@ -103,6 +109,7 @@ this is not a guarantee against every possible semantic overlap.
 | `src/math_rag/prompts.py` | `build_prompt()` formats the target problem, optional reference material, and final-answer contract. Change its prompt version when changing the contract. |
 | `src/math_rag/solver.py` | `LlamaCppMathSolver` owns an authenticated loopback server, requires a Slurm allocation and full GPU layer offload, records model/backend identity, counts real tokens, and closes its process. `FakeMathSolver` supports fixture-only arithmetic. |
 | `src/math_rag/retrieval.py` | `make_chunks()` creates overlapping token windows for statements and proofs. `build_index()` freezes corpus/encoder identity and checksums. `Retriever.search()` performs normalized embedding similarity search and records embedding/search time. Real retrieval uses a frozen SentenceTransformer and FAISS; fixtures use hash vectors and NumPy. |
+| `src/math_rag/retrieval_methods.py` | Builds sparse and hybrid rankings, applies cross-encoder reranking, and packs evidence by theorem and token budget. |
 | `src/math_rag/instrumentation.py` | `GenerationCache` keys generations by question, model, decoding, prompt, and retrieval provenance and verifies cached content. |
 | `src/math_rag/question_features.py` | Fixed question-only counts of text length, numbers, operators, LaTeX, and domain words; `FEATURE_NAMES` fixes vector ordering and `FEATURE_VERSION` identifies the schema. |
 | `src/math_rag/labels.py` | `create_labels()` joins matched S0/S1 development answers, excludes uncertain/incomplete cases, and retains all correctness transitions. A positive means S0 wrong and S1 correct. Held-out/test labels cannot be used for fitting. |
@@ -114,6 +121,10 @@ this is not a guarantee against every possible semantic overlap.
 | --- | --- |
 | `src/math_rag/answers.py` | Extracts `FINAL_ANSWER`, balanced LaTeX boxes, or `####` answers. Grading tries normalized exact equality and then Math-Verify equivalence. Missing, unsupported, or failed parsing stays ungraded. `check_grader()` diagnoses the active parser stack. |
 | `src/math_rag/no_rag_analysis.py` | `load_no_rag_run()` validates standalone S0 results against original inputs. `summarize_rows()` separates completion, grading coverage, accuracy denominators, live latency, and usage. Other helpers produce difficulty summaries, figures, narrative, and exports. |
+| `src/math_rag/research_report.py` | Joins matched attempts, separates token costs and live latency, and reports accuracy, retrieval transitions, and paired intervals. |
+| `src/math_rag/research_sweep.py` | Runs frozen R0–R6 conditions and builds reports and vote replays from saved answers. |
+| `src/math_rag/voting.py` | Groups equivalent final answers, breaks ties by voter order, and determines whether more votes are needed. |
+| `src/math_rag/adaptive_vote.py` | Fits voter order and stopping rule on saved validation answers, runs live inference with per-call checkpoints, and summarizes paired accuracy and cost. |
 | `src/math_rag/grading_audit.py` | `audit_grading()` writes every decision, all ungraded cases, and seeded samples of correct/incorrect cases to a separate review directory. Optional regrading never changes original experiment records. |
 | `src/math_rag/notebook.py` | Builds notebooks from percent-cell Python templates. `--execute` runs saved-result analysis in-process and captures outputs without starting a model or notebook server. `VARIANTS` chooses existing dataset/budget outputs. |
 | `notebooks/no_rag_comparison.py` | Default capped notebook source: compares existing internal-test/MATH-500 capped/uncapped runs and separates development smoke results. Contains fixed project-specific run/config paths. |
@@ -126,6 +137,8 @@ this is not a guarantee against every possible semantic overlap.
 | `scripts/run_no_rag.sh` | Selects internal-test or MATH-500, optionally `--uncapped`, then runs S0 live with resume and a fixed output directory. Requires an existing Slurm GPU allocation. Loads `CUDA_MODULE` only if set and enables offline Hub/Transformers mode. |
 | `scripts/setup_inference.sh` | Builds an already-present llama.cpp source tree if the server is absent, checks CUDA visibility, and prints versions. Requires a GPU allocation and toolkit; it does not fetch source. |
 | `slurm/run.sbatch` | Generic one-node GPU job wrapper. Changes to `LLM_PROJECT`, optionally activates `CONDA_ENV` and loads `CUDA_MODULE`, then executes the supplied command with `srun`. Account/partition are supplied at submission. |
+| `scripts/submit_research_sweep.sh` | Snapshots the source and submits the index preparation, validation, held-out R0–R6, and reporting jobs in dependency order. |
+| `slurm/adaptive_vote.sbatch` | Runs a live adaptive vote over one split on an A40 using the saved validation policy. It requeues after checkpointing when the allocation approaches its limit. |
 
 ### Tests
 
@@ -368,6 +381,11 @@ These generated JSON files remain local under the current Git rules.
 
 ## Analyze and audit saved results
 
+The [benchmark results](research_workflow.md#benchmark-results) give the scores
+for all retrieval conditions and identify the matching report directories. The
+no-retrieval notebooks below cover the original S0 generation-budget comparison.
+For the R0–R6 sweep and adaptive vote, use their saved CSV and JSON summaries.
+
 Notebook commands read existing results and do not run inference:
 
 ```bash
@@ -548,9 +566,16 @@ python -m math_rag run --config configs/adaptive_eval.yaml --system S2 \
   --live --resume --output-dir artifacts/runs/eval-v1-s2
 ```
 
-The current notebooks and `audit` loader validate standalone S0 only. Analyze
-S1/S2 using their exported records or extend the analysis code deliberately;
-do not feed retrieval runs into the S0 validator.
+The no-retrieval notebooks and `audit` loader validate standalone S0 only. Use
+the exported records to analyze S1/S2.
+
+For R0–R6 and the live vote, follow the
+[sweep and voting commands](research_workflow.md#reproduce-the-sweep-and-live-vote).
+The sweep writes one manifest, runtime file, and evaluation file per method.
+Vote replay uses the saved per-method answers. The live runner creates
+`calls.jsonl` for individual voter attempts and `votes.jsonl` for final decisions.
+Its `summarize` command joins the decisions to the saved R0 answers on question ID
+and writes the paired accuracy, token, and latency comparison to `summary.json`.
 
 ## Add a future benchmark
 
