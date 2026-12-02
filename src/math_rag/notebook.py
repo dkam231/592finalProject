@@ -1,7 +1,7 @@
-"""Build the No-RAG notebook from its percent-cell Python source template.
+"""Build the final results notebook from its percent-cell Python source.
 
-With --execute, evaluate saved-record analysis cells in this process and capture
-real outputs. No model is started.
+With --execute, evaluate the analysis cells in this process against saved files and
+capture real outputs. No model, kernel or notebook server is started.
 """
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,6 +13,7 @@ import re
 import sys
 
 from .config import PROJECT_ROOT
+from .io import atomic_text
 
 
 def execute_analysis(notebook, source_name):
@@ -54,6 +55,9 @@ def execute_analysis(notebook, source_name):
                 data, metadata = formatter.format(obj)
                 outputs.append(nbformat.v4.new_output("display_data", data=data, metadata=metadata))
 
+        # Rebind display for every cell; otherwise a name imported in an earlier cell
+        # keeps writing into that earlier cell's outputs.
+        namespace["display"] = display
         with patch("IPython.display.display", display), redirect_stdout(Stream(outputs, "stdout")), \
                 redirect_stderr(Stream(outputs, "stderr")):
             exec(compile(cell.source, f"{source_name}:cell-{index + 1}", "exec"), namespace)
@@ -94,56 +98,24 @@ def build_notebook(source):
     })
 
 
-# Each variant writes its own notebook and analysis exports; neither overwrites the other.
-VARIANTS = {
-    "capped": {"stem": "no_rag_analysis", "env": {
-        "NO_RAG_CONFIG": "configs/no_rag_internal_test.yaml",
-        "NO_RAG_RUN_DIR": "artifacts/runs/qwen-s0-internal-test",
-        "NO_RAG_ANALYSIS_DIR": "artifacts/analysis/no_rag"}},
-    "uncapped": {"stem": "no_rag_analysis_uncapped", "env": {
-        "NO_RAG_CONFIG": "configs/no_rag_internal_test_uncapped.yaml",
-        "NO_RAG_RUN_DIR": "artifacts/runs/qwen-s0-internal-test-uncapped",
-        "NO_RAG_ANALYSIS_DIR": "artifacts/analysis/no_rag_uncapped"}},
-    "math500": {"stem": "no_rag_math500_analysis", "env": {
-        "NO_RAG_CONFIG": "configs/no_rag_math500.yaml",
-        "NO_RAG_RUN_DIR": "artifacts/runs/qwen-s0-math500",
-        "NO_RAG_ANALYSIS_DIR": "artifacts/analysis/no_rag_math500"}},
-    "math500_uncapped": {"stem": "no_rag_math500_analysis_uncapped", "env": {
-        "NO_RAG_CONFIG": "configs/no_rag_math500_uncapped.yaml",
-        "NO_RAG_RUN_DIR": "artifacts/runs/qwen-s0-math500-uncapped",
-        "NO_RAG_ANALYSIS_DIR": "artifacts/analysis/no_rag_math500_uncapped"}},
-}
+SOURCE = Path("notebooks/final_results.py")
+OUTPUT = Path("notebooks/final_results.ipynb")
 
 
 def add_arguments(parser):
-    """Add notebook selection and execution flags to a CLI parser."""
+    """Add the execution flag to a CLI parser."""
     parser.add_argument("--execute", action="store_true",
-                        help="Run analysis cells against saved files; never runs inference")
-    parser.add_argument("--uncapped", action="store_true",
-                        help="Analyze the uncapped run into separate notebook/analysis files")
-    parser.add_argument("--math500", action="store_true",
-                        help="Analyze the held-out MATH-500 run (combine with --uncapped if needed)")
+                        help="Run the analysis cells against saved files; never runs inference")
 
 
 def generate_notebook(args):
-    """Build, optionally execute, validate, and export a saved-results notebook."""
+    """Build, optionally execute, validate, and save the final results notebook."""
     project = PROJECT_ROOT
-    key = ("math500_uncapped" if args.uncapped else "math500") if args.math500 else \
-        ("uncapped" if args.uncapped else "capped")
-    source = project / ("notebooks/no_rag_comparison.py" if key == "capped"
-                        else "notebooks/no_rag_analysis.py")
-    variant = VARIANTS[key]
-    output = project / f"notebooks/{variant['stem']}.ipynb"
+    source, output = project / SOURCE, project / OUTPUT
     print("[analysis] Loading notebook format tools...", flush=True)
     import nbformat
     notebook = build_notebook(source)
-    # Pin the run this notebook analyzes, so re-running it in an editor reads the same run.
-    selection = {"LLM_PROJECT": str(project), **variant["env"]}
-    os.environ.update(selection)
-    notebook.cells.insert(0, nbformat.v4.new_code_cell(
-        "# Run selection written by math-rag notebook\nimport os\n"
-        f"os.environ.update({selection!r})"))
-    nbformat.validate(notebook)
+    os.environ["LLM_PROJECT"] = str(project)
     if args.execute:
         notebook.metadata["analysis_execution"] = {
             "python_executable": sys.executable,
@@ -152,7 +124,7 @@ def generate_notebook(args):
         }
         execute_analysis(notebook, source.name)
     nbformat.validate(notebook)
-    nbformat.write(notebook, output)
+    atomic_text(output, nbformat.writes(notebook) + "\n")
     print(f"Notebook: {output}")
     if not args.execute:
         print("Cells were generated but not executed. Use --execute to populate saved-result analysis.")

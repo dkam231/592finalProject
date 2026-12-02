@@ -201,8 +201,8 @@ Resubmit the same job to resume after a time limit, or select one method using
 `r0`, `r3`, or `r4` as the first argument. Use `report` as the first argument
 to rebuild a completed comparison. The report directories are
 `artifacts/research/internal-test-r0-r3-r4/` and
-`artifacts/research/math500-r0-r3-r4/`. Rerun the cells in
-`notebooks/research_pilot_results.ipynb` to display completed reports alongside
+`artifacts/research/math500-r0-r3-r4/`. Rebuild `notebooks/final_results.ipynb` with
+`python -m math_rag notebook --execute` to display completed reports alongside
 the original dense comparisons.
 
 ### Evaluate uncapped, topic-filtered retrieval

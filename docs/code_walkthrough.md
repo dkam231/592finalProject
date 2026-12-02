@@ -126,9 +126,8 @@ this is not a guarantee against every possible semantic overlap.
 | `src/math_rag/voting.py` | Groups equivalent final answers, breaks ties by voter order, and determines whether more votes are needed. |
 | `src/math_rag/adaptive_vote.py` | Fits voter order and stopping rule on saved validation answers, runs live inference with per-call checkpoints, and summarizes paired accuracy and cost. |
 | `src/math_rag/grading_audit.py` | `audit_grading()` writes every decision, all ungraded cases, and seeded samples of correct/incorrect cases to a separate review directory. Optional regrading never changes original experiment records. |
-| `src/math_rag/notebook.py` | Builds notebooks from percent-cell Python templates. `--execute` runs saved-result analysis in-process and captures outputs without starting a model or notebook server. `VARIANTS` chooses existing dataset/budget outputs. |
-| `notebooks/no_rag_comparison.py` | Default capped notebook source: compares existing internal-test/MATH-500 capped/uncapped runs and separates development smoke results. Contains fixed project-specific run/config paths. |
-| `notebooks/no_rag_analysis.py` | Single-condition S0 notebook source used for the other variants. Uses run-selection environment variables, but currently asserts Qwen, all-row evaluation, and the existing internal-test/MATH-500 split conventions. |
+| `src/math_rag/notebook.py` | Builds `notebooks/final_results.ipynb` from its percent-cell Python template. `--execute` runs saved-result analysis in-process and captures outputs without starting a model or notebook server. |
+| `notebooks/final_results.py` | Source of the single results notebook: run status, the R0–R6 sweep, vote replays, the live adaptive vote, accuracy by difficulty, generation budgets, topic-filtered retrieval, and pilots. Exports tables and figures to `artifacts/analysis/final/`. |
 
 ### Launchers
 
@@ -383,21 +382,16 @@ These generated JSON files remain local under the current Git rules.
 
 The [benchmark results](research_workflow.md#benchmark-results) give the scores
 for all retrieval conditions and identify the matching report directories. The
-no-retrieval notebooks below cover the original S0 generation-budget comparison.
-For the R0–R6 sweep and adaptive vote, use their saved CSV and JSON summaries.
-
-Notebook commands read existing results and do not run inference:
+results notebook gathers every reported metric. Its command reads existing results
+and does not run inference:
 
 ```bash
 python -m math_rag notebook --execute
-python -m math_rag notebook --uncapped --execute
-python -m math_rag notebook --math500 --execute
-python -m math_rag notebook --math500 --uncapped --execute
 ```
 
-Each variant has separate notebook/analysis outputs. The first command builds
-the comparison notebook; the others build single-condition notebooks. Keep the
-local configs, original question files, and saved run directories available.
+It writes `notebooks/final_results.ipynb` and exports its tables and figures to
+`artifacts/analysis/final/`. Keep the local configs, original question files, and
+saved run directories available.
 The validators recheck their provenance.
 
 For a standalone S0 grading review:
@@ -566,8 +560,8 @@ python -m math_rag run --config configs/adaptive_eval.yaml --system S2 \
   --live --resume --output-dir artifacts/runs/eval-v1-s2
 ```
 
-The no-retrieval notebooks and `audit` loader validate standalone S0 only. Use
-the exported records to analyze S1/S2.
+The `audit` loader validates standalone S0 only. Use the exported records for
+per-question S1/S2 analysis.
 
 For R0–R6 and the live vote, follow the
 [sweep and voting commands](research_workflow.md#reproduce-the-sweep-and-live-vote).

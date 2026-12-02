@@ -29,7 +29,12 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
 export MPLCONFIGDIR="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/math-rag-mpl-$SLURM_JOB_ID"
 
 case "${1:-}" in
-    prepare|publish) exec srun --kill-on-bad-exit=1 "$RAG_PYTHON" -m math_rag.research_sweep "$1" ;;
+    prepare) exec srun --kill-on-bad-exit=1 "$RAG_PYTHON" -m math_rag.research_sweep prepare ;;
+    publish)
+        # Publish saved results with the checkout's notebook builder and template.
+        export PYTHONPATH="$LLM_PROJECT/src"
+        exec srun --kill-on-bad-exit=1 "$RAG_PYTHON" -m math_rag.research_sweep publish
+        ;;
     validation) dataset=validation; method="R${SLURM_ARRAY_TASK_ID:?Missing validation array index}" ;;
     expansion) dataset=validation; method=R6 ;;
     heldout)

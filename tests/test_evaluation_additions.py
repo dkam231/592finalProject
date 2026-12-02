@@ -3,6 +3,7 @@
 Run with PYTHONPATH=src python -m unittest discover -s tests
 -p test_evaluation_additions.py -v. No pytest, GPU, or inference is needed.
 """
+from importlib.util import find_spec
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,12 +28,20 @@ class EvaluationAdditionTests(unittest.TestCase):
             self.assertTrue(heldout["experiment"]["allow_heldout"])
             self.assertTrue(heldout["experiment"]["live"])
 
-    def test_notebook_variants_never_share_outputs(self):
+    @unittest.skipUnless(find_spec("nbformat") and find_spec("IPython"), "install the analysis extra for notebook tests")
+    def test_final_notebook_builds_and_each_cell_keeps_its_own_display_output(self):
+        import nbformat
         from math_rag import notebook as builder
-        variants = list(builder.VARIANTS.values())
-        self.assertEqual(len({v["stem"] for v in variants}), 4)
-        for key in ("NO_RAG_RUN_DIR", "NO_RAG_ANALYSIS_DIR"):
-            self.assertEqual(len({v["env"][key] for v in variants}), 4)
+        final = builder.build_notebook(PROJECT_ROOT / builder.SOURCE)
+        nbformat.validate(final)
+        self.assertEqual(final.cells[0].cell_type, "markdown")
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "cells.py"
+            source.write_text("# %%\nfrom IPython.display import display\ndisplay('first')\n"
+                              "# %%\ndisplay('second')\n")
+            executed = builder.execute_analysis(builder.build_notebook(source), source.name)
+        outputs = [[output["data"]["text/plain"] for output in cell.outputs] for cell in executed.cells]
+        self.assertEqual(outputs, [["'first'"], ["'second'"]])
 
     def test_primary_rate_includes_ungraded_and_full_score_requires_completion(self):
         rows = [{"outcome": outcome, "parse_success": outcome != "Truncated"}

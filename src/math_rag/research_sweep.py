@@ -6,7 +6,7 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from .config import PROJECT_ROOT, load_config
-from .io import atomic_text, file_hash, read_json, write_json
+from .io import file_hash, read_json, write_json
 
 
 SWEEP = PROJECT_ROOT / "artifacts/research/r1-r6-sample150"
@@ -21,7 +21,7 @@ PARTIAL_EXIT = 75
 
 
 def snapshot():
-    """Keep queued jobs on one copy of the code, configs and report template."""
+    """Keep queued inference jobs on one copy of the code and configs."""
     SWEEP.mkdir(parents=True, exist_ok=True)
     if SOURCE.is_dir():
         return
@@ -31,7 +31,6 @@ def snapshot():
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copytree(PROJECT_ROOT / "configs", source / "configs",
                         ignore=shutil.ignore_patterns("environment.lock.txt"))
-        shutil.copyfile(PROJECT_ROOT / "notebooks/research_sweep_results.py", source / "notebook.py")
         source.rename(SOURCE)
 
 
@@ -139,18 +138,12 @@ def prepare():
 
 
 def write_notebook():
-    import nbformat
+    """Rebuild the final results notebook, which includes the sweep, from saved files."""
+    from argparse import Namespace
 
-    from .notebook import build_notebook, execute_analysis
+    from .notebook import generate_notebook
 
-    template = SOURCE / "notebook.py"
-    notebook = build_notebook(template)
-    notebook.metadata["kernelspec"] = {"display_name": "Python 3", "language": "python", "name": "python3"}
-    execute_analysis(notebook, template.name)
-    nbformat.validate(notebook)
-    output = PROJECT_ROOT / "notebooks/research_sweep_results.ipynb"
-    atomic_text(output, nbformat.writes(notebook) + "\n")
-    print(f"Saved {output}", flush=True)
+    generate_notebook(Namespace(execute=True))
 
 
 def publish(report_dir=None):

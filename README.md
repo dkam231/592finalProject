@@ -115,28 +115,20 @@ same command in a later GPU allocation to continue. For batch execution, pass
 `slurm/run.sbatch` with your account and GPU partition. Export
 `LLM_PROJECT="$PWD"` from the checkout before submitting.
 
-After execution, refresh the notebook:
+After execution, rebuild the results notebook:
 
 ```bash
 python -m math_rag notebook --execute
 ```
 
-Open `notebooks/no_rag_analysis.ipynb` in your notebook editor with the
-`finalProject` kernel. The report reads
-saved JSONL only. It never runs inference, regrades answers, tunes settings,
-downloads data, or trains a model. When the full run is missing or partial, it
-says so explicitly. The existing smoke results are shown in a separate
-development section, including truncation and actual token costs.
-
-The comparison notebook includes run-level summaries and difficulty tables for
-coverage/correctness, reliability, and latency/token usage. Internal-test,
-MATH-500, and development runs remain separate. CSV/JSON exports and provenance
-are saved in `artifacts/analysis/no_rag/`. Side-by-side internal-test and MATH-500
-plots compare capped/uncapped success, grading coverage, latency, and tokens by
-difficulty level; PNG/SVG figures are saved in its `figures/` directory.
-Accuracy among graded and confirmed-
-correct share of attempted questions are named separately. Missing token usage
-is not converted to zero, and replayed timings are excluded from live costs.
+Open `notebooks/final_results.ipynb` in your notebook editor with the
+`finalProject` kernel. It is the single results notebook for the project: run
+status, the R0–R6 sweep, the vote replays, the live adaptive vote, accuracy by
+difficulty, the capped and uncapped S0/S1 runs, topic-filtered retrieval, and
+the pilots. It reads saved result files only. It never runs inference, regrades
+answers, tunes settings, downloads data, or trains a model. A run that is still
+going is labeled partial. Its tables (CSV) and figures (PNG/SVG) are also saved in
+`artifacts/analysis/final/`.
 
 Notebook/plot dependencies are the optional `analysis` extra. If they are absent,
 install them in the activated environment when you choose to:
@@ -145,14 +137,10 @@ install them in the activated environment when you choose to:
 python -m pip install -e '.[analysis]'
 ```
 
-`notebooks/no_rag_comparison.py` is the source template for `no_rag_analysis.ipynb`.
-The other three notebook variants use `notebooks/no_rag_analysis.py` for their
-individual-run dashboards, plots, and failure inspection.
-Regenerating the notebook replaces its code cells and outputs from that template.
-The builder uses the interpreter that runs it and records the analysis interpreter
-separately from the model-inference environment. It executes the plain Python
-analysis cells in-process and captures their real text, tables, and image outputs;
-it does not start a notebook kernel, server, or background watcher.
+`notebooks/final_results.py` is the notebook's source template. Rebuilding
+replaces its code cells and outputs from that template. The builder executes the
+plain Python analysis cells in-process and captures their real text, tables, and
+image outputs; it does not start a notebook kernel, server, or background watcher.
 
 ### Uncapped variant (separate run)
 
@@ -162,15 +150,14 @@ when the model finishes or the 32,768-token context fills) is kept fully separat
 
 ```bash
 bash scripts/run_no_rag.sh internal-test --uncapped
-python -m math_rag notebook --uncapped --execute
+python -m math_rag notebook --execute
 ```
 
 | | Capped (original) | Uncapped |
 | --- | --- | --- |
 | Config | `configs/no_rag_internal_test.yaml` | `configs/no_rag_internal_test_uncapped.yaml` |
 | Run | `artifacts/runs/qwen-s0-internal-test/` | `artifacts/runs/qwen-s0-internal-test-uncapped/` |
-| Notebook | `notebooks/no_rag_analysis.ipynb` | `notebooks/no_rag_analysis_uncapped.ipynb` |
-| Exports | `artifacts/analysis/no_rag/` | `artifacts/analysis/no_rag_uncapped/` |
+| Results | `notebooks/final_results.ipynb`, section 7 | `notebooks/final_results.ipynb`, section 7 |
 
 The uncapped condition was chosen after seeing internal-test truncation; report
 it as a post-hoc variant alongside the original, not as a replacement.

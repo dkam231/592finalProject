@@ -11,9 +11,6 @@ mkdir -p -- "$sweep" artifacts/logs
 exec 9>"$sweep/submit.lock"
 flock -n 9
 PYTHONPATH="$PWD/src" "$RAG_PYTHON" -m math_rag.research_sweep snapshot
-if [[ ! -s "$receipts" || ! -s notebooks/research_sweep_results.ipynb ]]; then
-    PYTHONPATH="$PWD/$sweep/source/src" "$RAG_PYTHON" -m math_rag.research_sweep notebook
-fi
 
 submit() {
     local stage=$1 saved job
