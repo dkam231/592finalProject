@@ -532,9 +532,9 @@ python -m math_rag export --config configs/default.yaml --run-dir artifacts/runs
 
 This joins existing runtime/scoring records into JSONL, CSV, and Parquet. It does
 not recompute correctness or choose evaluation definitions. See
-`docs/code_walkthrough.md` for fields and timing conventions. The project team can use the
-exports for accuracy, latency, token consumption, retrieval rate, and failure
-analysis, with unsupported scoring and exclusions accounted for explicitly.
+`docs/code_walkthrough.md` for fields and timing conventions. The exports support
+analysis of accuracy, latency, token consumption, retrieval rate, and failures,
+with unsupported scoring and exclusions recorded explicitly.
 
 Freeze code, checkpoints, prompts, settings, index, router, and threshold before
 final MATH-500 evaluation. Only then explicitly enable a single-system final run:
