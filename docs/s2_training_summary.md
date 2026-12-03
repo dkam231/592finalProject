@@ -1,0 +1,1 @@
+The S2 training-data run completed all 2,000 generations across 1,000 Hendrycks-Math training questions with zero runtime errors. Of the 981 usable pairs, retrieval corrected 53 answers and introduced 54 errors. Both methods answered 834 questions correctly and 40 incorrectly. These results describe training-data generation. Validation and S2 evaluation are pending.
