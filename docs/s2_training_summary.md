@@ -1,4 +1,4 @@
-# S2 training and validation summary
+# S2 training and evaluation summary
 
 ## Training data and router
 
@@ -16,4 +16,8 @@ The validation run yielded 195 usable pairs from 200 separate Hendrycks-Math que
 | S1 always retrieve | 181/195 | 92.82% | 195/195 (100.00%) |
 | S2 selective retrieval | 184/195 | 94.36% | 129/195 (66.15%) |
 
-On these pairs, S2 answered three more questions correctly and selected retrieval for 66 fewer questions than S1. We computed the score by replaying the routing decisions against the saved S0 and S1 answers on the same validation pairs used to select the threshold. A held-out MATH-500 evaluation with the fixed router is needed to measure test accuracy, retrieval rate, token use, and latency.
+On these pairs, S2 answered three more questions correctly and selected retrieval for 66 fewer questions than S1. We computed the score by replaying the routing decisions against the saved S0 and S1 answers on the same validation pairs used to select the threshold.
+
+## Held-out MATH-500 results
+
+With the router and threshold fixed after validation, S2 answered 459 of 500 questions correctly (91.80%) and selected retrieval for 334 questions (66.80%). All 500 answers had scoring records, and the run reported zero runtime errors.
