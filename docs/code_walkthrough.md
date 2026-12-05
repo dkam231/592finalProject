@@ -107,13 +107,13 @@ this is not a guarantee against every possible semantic overlap.
 | `src/math_rag/experiment.py` | `run_experiment()` locks the run. `_run_experiment()` validates saved provenance, skips saved attempts, initializes backends, saves answers and scores incrementally, and records sessions/status. `evaluate()` keeps failures/truncations ungraded. `export_evaluation()` joins original runtime and scoring rows. |
 | `src/math_rag/pipeline.py` | `ExperimentPipeline.answer()` implements S0/S1/S2, enforces router provenance, builds prompts, reads/writes generation caches, extracts answers, and records timing, usage, retrieval, route, and errors. |
 | `src/math_rag/prompts.py` | `build_prompt()` formats the target problem, optional reference material, and final-answer contract. Change its prompt version when changing the contract. |
-| `src/math_rag/solver.py` | `LlamaCppMathSolver` owns an authenticated loopback server, requires a Slurm allocation and full GPU layer offload, records model/backend identity, counts real tokens, and closes its process. `FakeMathSolver` supports fixture-only arithmetic. |
+| `src/math_rag/solver.py` | `LlamaCppMathSolver` owns an authenticated loopback server, requires a Slurm allocation and full GPU layer offload, records model/backend identity, counts real tokens, and closes its process. `LLAMA_PARALLEL` sets how many questions one server answers at once (default 1); batched answers can differ from one-at-a-time answers, so keep 1 for accuracy runs. `FakeMathSolver` supports fixture-only arithmetic. |
 | `src/math_rag/retrieval.py` | `make_chunks()` creates overlapping token windows for statements and proofs. `build_index()` freezes corpus/encoder identity and checksums. `Retriever.search()` performs normalized embedding similarity search and records embedding/search time. Real retrieval uses a frozen SentenceTransformer and FAISS; fixtures use hash vectors and NumPy. |
 | `src/math_rag/retrieval_methods.py` | Builds sparse and hybrid rankings, applies cross-encoder reranking, and packs evidence by theorem and token budget. |
 | `src/math_rag/instrumentation.py` | `GenerationCache` keys generations by question, model, decoding, prompt, and retrieval provenance and verifies cached content. |
 | `src/math_rag/question_features.py` | Fixed question-only counts of text length, numbers, operators, LaTeX, and domain words; `FEATURE_NAMES` fixes vector ordering and `FEATURE_VERSION` identifies the schema. |
 | `src/math_rag/labels.py` | `create_labels()` joins matched S0/S1 development answers, excludes uncertain/incomplete cases, and retains all correctness transitions. A positive means S0 wrong and S1 correct. Held-out/test labels cannot be used for fitting. |
-| `src/math_rag/router.py` | `train_router()` fits imputation/scaling/logistic regression on training labels and selects regularization/threshold on validation accuracy minus an optional retrieval penalty. `Router` loads the fitted pipeline and predicts retrieval-benefit probability. |
+| `src/math_rag/router.py` | `train_router()` fits a logistic regression on training labels over one question representation (`router.representation`: `counts`, `tfidf` or frozen-BGE `embedding`) and selects regularization/threshold on validation accuracy minus an optional retrieval penalty. `Router` loads the fitted pipeline and predicts retrieval-benefit probability. |
 
 ### Grading and analysis
 
@@ -127,7 +127,20 @@ this is not a guarantee against every possible semantic overlap.
 | `src/math_rag/adaptive_vote.py` | Fits voter order and stopping rule on saved validation answers, runs live inference with per-call checkpoints, and summarizes paired accuracy and cost. |
 | `src/math_rag/grading_audit.py` | `audit_grading()` writes every decision, all ungraded cases, and seeded samples of correct/incorrect cases to a separate review directory. Optional regrading never changes original experiment records. |
 | `src/math_rag/notebook.py` | Builds `notebooks/final_results.ipynb` from its percent-cell Python template. `--execute` runs saved-result analysis in-process and captures outputs without starting a model or notebook server. |
-| `notebooks/final_results.py` | Source of the single results notebook: run status, the R0–R6 sweep, vote replays, the live adaptive vote, accuracy by difficulty, generation budgets, topic-filtered retrieval, and pilots. Exports tables and figures to `artifacts/analysis/final/`. |
+| `notebooks/final_results.py` | Source of the single results notebook: run status, the R0–R6 sweep, vote replays, the live adaptive vote, accuracy by difficulty, generation budgets, topic-filtered retrieval, pilots, latency, follow-ups, error analysis, and the BGE vs TF-IDF router comparison. Exports tables and figures to `artifacts/analysis/final/`. |
+
+### Studies after the live vote
+
+| File | Responsibilities and useful entry points |
+| --- | --- |
+| `src/math_rag/vote_followup.py` | Runs the verifier, symbolic-fallback, and self-consistency follow-ups on the vote's saved answers, chooses their triggers on validation, and reports paired changes on MATH-500. |
+| `src/math_rag/symbolic_fallback.py` | Asks Qwen for a small polynomial system, checks it without executing model code, and solves it with SymPy under a time limit. |
+| `src/math_rag/error_audit_checks.py` | Recognizes five narrow question templates and answers them exactly in code, then replays them against the saved vote answers. |
+| `src/math_rag/error_audit_pilot.py` | Plans, runs (`--cpu` supported), and reports the paired prompt pilot: worked-example retrieval and hand-written diagram descriptions. |
+| `src/math_rag/router_study.py` | Router pilot: freezes 400 seeded training questions and the R0/R1 configs, pairs saved answers into labels with `paired()`, and fits and replays a router per representation with `evaluate_pairs()`. |
+| `src/math_rag/router_full.py` | Full router study: shards every development question per method for Slurm, solves with resume and requeue, and evaluates one method's routers. An optional `solver.json` in the study selects the solver code and parallel slots. |
+| `src/math_rag/router_cv.py` | Cross-validates counts, TF-IDF, BGE, and BGE word-average routers on saved answers for R1–R6 and the adaptive vote over all three splits; writes `summary.json`, `summary.md`, and out-of-fold probabilities. |
+| `scripts/parallel_check.py` | Compares a parallel test run with saved one-at-a-time answers and writes the study's `solver.json` only if accuracy changes stay within the gate. |
 
 ### Launchers
 
@@ -138,6 +151,13 @@ this is not a guarantee against every possible semantic overlap.
 | `slurm/run.sbatch` | Generic one-node GPU job wrapper. Changes to `LLM_PROJECT`, optionally activates `CONDA_ENV` and loads `CUDA_MODULE`, then executes the supplied command with `srun`. Account/partition are supplied at submission. |
 | `scripts/submit_research_sweep.sh` | Snapshots the source and submits the index preparation, validation, held-out R0–R6, and reporting jobs in dependency order. |
 | `slurm/adaptive_vote.sbatch` | Runs a live adaptive vote over one split on an A40 using the saved validation policy. It requeues after checkpointing when the allocation approaches its limit. |
+| `slurm/vote_followup.sbatch` | Runs a follow-up shard per array task on an A40, or summarizes a split. |
+| `slurm/error_audit_pilot.sbatch` | Builds a CPU llama-server (`build`), then runs the prompt pilot shards on CPU (`--cpu`). |
+| `slurm/router_study.sbatch` | Runs the router pilot's paired R0/R1 solves as an array, or `evaluate` on CPU. |
+| `slurm/router_full.sbatch` | Solves one full-study batch per array task with checkpoint and requeue, or runs `evaluate`/`publish`. |
+| `scripts/submit_full_router.sh` | Prepares the full router study and submits its solve and comparison jobs in dependency order, recording receipts in `jobs.tsv`. |
+| `slurm/parallel_test.sbatch` | Answers saved test questions with parallel slots, then runs `scripts/parallel_check.py`. |
+| `slurm/router_cv.sbatch` | Runs `router_cv` on a CPU node; the BGE encoder needs a Slurm allocation. |
 
 ### Tests
 
@@ -148,12 +168,13 @@ this is not a guarantee against every possible semantic overlap.
 | `tests/test_data.py` | Source schema mapping, overlap quarantine, deterministic grouped splits. |
 | `tests/test_download.py` | Pinned download reuse, verification, corruption handling, and retryable metadata failures. |
 | `tests/test_evaluation_additions.py` | Matched benchmark settings, notebook output separation, accuracy denominators, truncation, and audit preservation. |
-| `tests/test_experiment.py` | End-to-end fixture workflow without network or real models. |
+| `tests/test_experiment.py` | End-to-end fixture workflow without network or real models, including parallel slots (same answers with the fake solver, error stops, and time budgets). |
 | `tests/test_no_rag_analysis.py` | Saved-record validation, partial/missing results, denominators, usage, replay timing, and difficulty summaries. |
 | `tests/test_no_rag_resume.py` | Complete/partial resume, session budgets, backend/grader consistency, output locking, and interrupted manifests. |
 | `tests/test_pipeline.py` | S0 never retrieves; S1 retrieves/generates once; S2 takes one branch; usage/timing fields. |
 | `tests/test_retrieval_cache.py` | Fixture index round trip and generation-cache integrity/config separation. |
-| `tests/test_router_labels.py` | Correctness transitions, question-only features, router fitting, serialization, and minimum class support. |
+| `tests/test_router_labels.py` | Correctness transitions, question-only features, router fitting for each representation, serialization, and minimum class support. |
+| `tests/test_router_full.py` | How the full router study picks the solver code and parallel slots from `solver.json`. |
 | `tests/test_solver_identity.py` | Stable backend build identity and capped/uncapped generation behavior. |
 
 The local `tests/fixtures/problems.jsonl` and `documents.jsonl` contain synthetic

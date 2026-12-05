@@ -44,7 +44,7 @@ confirmed correct answers over all questions, including ungraded attempts.
 | R0 no retrieval | 88.82% | 89.00% |
 | Best single retrieval method | 89.27% (BM25) | 91.60% (hybrid) |
 | Full six-method vote, validation-ranked replay | 93.74% | 95.60% |
-| Live adaptive vote | Incomplete | **94.80%** |
+| Live adaptive vote | **92.58%** | **94.80%** |
 
 The live vote solved **474/500** MATH-500 questions, up from **445/500** for R0
 (**+5.8 percentage points**, paired 95% bootstrap interval **+3.6 to +8.2**).
@@ -53,10 +53,26 @@ It averaged **2.18 voter passes** and **5,843 tokens** per question. That is
 replay, which scored 95.60%. The single-pass R0 baseline averaged 1,501 tokens
 and 13.7 seconds per question. The live vote averaged 40.5 seconds.
 
+On the Hendrycks internal test the live vote solved **1,035/1,118**, up from
+993 for R0 (**+3.8 points**, 68 gained and 26 lost).
+
+Studies after the live vote found nothing that beats it:
+
+- **Follow-ups.** A verifier, a symbolic fallback, and self-consistency each lost
+  more MATH-500 questions than they gained.
+- **Router studies.** Question-only routers cannot tell when retrieval will help.
+  Routers on TF-IDF features and on frozen BGE embeddings score within 0.2 points
+  of each other for every retrieval method and for the vote. Every router stays
+  near chance at spotting the questions where retrieval helps (AUROC 0.50–0.59).
+- **Parallel answering.** Answering four questions at once per GPU server was 1.7–2.0×
+  faster but changed answers, cutting accuracy by 2–5 points, so it was not used.
+
 See the [full benchmark results](docs/research_workflow.md#benchmark-results)
 for all seven retrieval conditions, the other vote orders, token and latency
-costs, and saved artifact locations. The workflow also covers the separate
-question-only and learned routing experiments.
+costs, the follow-ups, error analysis, and router studies, and saved artifact
+locations. The results notebook source,
+[`notebooks/final_results.py`](notebooks/final_results.py), rebuilds every table
+from saved outputs.
 
 ### Original no-retrieval and dense baselines
 

@@ -63,10 +63,12 @@ token cost sums the saved attempts for all voters. The live run used an NVIDIA A
 Source records are `artifacts/research/r1-r6-sample150/adaptive-vote/policy.json`
 and `artifacts/research/r1-r6-sample150/adaptive-vote/math500/summary.json`.
 
-As of the December 2, 2026 snapshot, the live Hendrycks vote had 515 saved
-decisions out of 1,118, and the separate full-validation R0 run had 256 saved
-grades out of 1,117. The table reports only the completed live benchmark. The
-completed Hendrycks voting scores above come from replay.
+The live vote also completed the Hendrycks internal test: **1,035/1,118
+(92.58%)** against 88.82% for R0. The paired gain was **3.8 percentage points**
+(68 questions gained, 26 lost, exact McNemar **p = 1.7 × 10⁻⁵**). It averaged
+2.26 voter passes, 7,172 total tokens, and 54.0 seconds per question, against
+1,768 tokens and 16.4 seconds for R0. Its summary is
+`artifacts/research/r1-r6-sample150/adaptive-vote/internal-test/summary.json`.
 
 ### Generation budgets and topic-filtered retrieval
 
@@ -118,6 +120,158 @@ sbatch slurm/adaptive_vote.sbatch math500
 After the live job completes, rebuild its saved summary from `votes.jsonl`
 and `calls.jsonl` with `python -m math_rag.adaptive_vote summarize math500`.
 The artifacts are local outputs covered by `.gitignore`.
+
+The studies below came after the live vote. Each one asks whether something
+can beat the vote's accuracy or explain its mistakes. Their tables are also in
+sections 11–13 of the [results notebook](../notebooks/final_results.py).
+
+### Follow-ups after the vote
+
+[`vote_followup.py`](../src/math_rag/vote_followup.py) tests three ways to fix
+the live vote's remaining mistakes with the same frozen Qwen settings:
+
+- **Verifier.** Qwen sees up to three of the most common distinct answers from
+  all six voters, each with one derivation, and picks one. If it picks none, the
+  vote's answer stands.
+- **Symbolic fallback.** Qwen rewrites the problem as a small system of
+  polynomial equations, and SymPy solves it
+  ([`symbolic_fallback.py`](../src/math_rag/symbolic_fallback.py)). A solver
+  answer replaces the vote's.
+- **Self-consistency.** Three fresh no-retrieval answers at temperature 0.7,
+  combined by majority vote, replace the vote's answer on every question.
+
+The 150 validation questions decided whether the verifier and the symbolic
+fallback run on every question or only when the vote disagreed. Both were
+chosen to run only on disagreements, meaning the vote needed more than two
+passes or ended without two agreeing answers. None of the follow-ups beat the
+live vote on MATH-500:
+
+| MATH-500 condition | Correct | Change against the live vote | Gained / lost |
+| --- | ---: | ---: | ---: |
+| Live adaptive vote | 474/500 (94.80%) | — | — |
+| Verifier, disagreements only | 463/500 (92.60%) | −2.2 points | 5 / 16 |
+| Symbolic fallback, disagreements only | 471/500 (94.20%) | −0.6 points | 0 / 3 |
+| Self-consistency, three samples | 451/500 (90.20%) | −4.6 points | 8 / 31 |
+
+```bash
+sbatch --array=0-2 slurm/vote_followup.sbatch run validation
+sbatch slurm/vote_followup.sbatch summarize validation --shards 3  # chooses the triggers
+sbatch --array=0-2 slurm/vote_followup.sbatch run math500
+sbatch slurm/vote_followup.sbatch summarize math500 --shards 3
+```
+
+Results are saved under `artifacts/research/r1-r6-sample150/adaptive-vote/followup/`.
+
+### Error analysis on MATH-500 misses
+
+These are diagnostics, not results. Both were designed after reading the live
+vote's MATH-500 mistakes.
+
+- **Exact answer checks** ([`error_audit_checks.py`](../src/math_rag/error_audit_checks.py)).
+  Five narrow question templates are recognized by pattern and answered exactly
+  in code. They matched 6 MATH-500 questions and fixed 4 misses with no losses
+  (474 to 478). They matched 4 internal-test questions and changed nothing.
+- **Prompt pilot** ([`error_audit_pilot.py`](../src/math_rag/error_audit_pilot.py)).
+  A worked example chosen by BM25 or by question structure solved no more of four
+  retrieval misses than R5's ProofWiki evidence did. A hand-written description
+  of the figure solved 3 of 6 diagram misses, against 0 of 6 with the raw
+  Asymptote code. The pilot ran on CPU with a 3,072-token output cap, so its
+  accuracy is not comparable with the tables above.
+
+```bash
+python -m math_rag.error_audit_checks artifacts/analysis/final/error-audit-checks
+python -m math_rag.error_audit_pilot prepare
+sbatch --array=0 slurm/error_audit_pilot.sbatch build  # CPU llama-server, once
+sbatch slurm/error_audit_pilot.sbatch --cpu
+python -m math_rag.error_audit_pilot report
+```
+
+### Router studies: can the question alone tell when retrieval helps?
+
+A router reads only the question and chooses between the no-retrieval answer
+(R0) and a strategy's answer. A question's label is 1 when R0 was wrong and the
+strategy was right, and 0 otherwise. Only a small logistic regression is
+trained. The solver and the BGE encoder stay frozen.
+
+**Pilot** ([`router_study.py`](../src/math_rag/router_study.py)). R0 and R1
+answered 400 seeded Hendrycks training questions, and 24 of them were R1 fixes.
+Routers on three question representations were fitted on these, tuned on the
+150 validation questions, and replayed on the saved held-out answers:
+
+- *Counts*: the hand-made question features in
+  [`question_features.py`](../src/math_rag/question_features.py).
+- *TF-IDF*: word 1–2-grams and character 3–5-grams.
+- *BGE*: the frozen bge-small-en-v1.5 question vector.
+
+| Held-out accuracy | Hendrycks internal test | MATH-500 |
+| --- | ---: | ---: |
+| Never retrieve (R0) | 88.82% | 89.00% |
+| Always retrieve (R1) | 88.10% | 91.00% |
+| Counts router | 88.19% | 91.00% |
+| TF-IDF router | 88.91% | 90.40% |
+| BGE router | 89.00% | 90.40% |
+| Perfect router | 94.28% | 95.20% |
+
+**BGE against TF-IDF, cross-validated** ([`router_cv.py`](../src/math_rag/router_cv.py)).
+This study repeated the comparison with more labels, using saved answers only.
+It covered R1–R6 and the adaptive vote on all three splits, about 1,765
+questions per strategy. It also added a fourth representation, the average of
+BGE's per-token vectors. Five-fold cross-validation was repeated five times, and
+every representation used the same folds. C and the decision threshold were
+chosen inside each training fold.
+
+| Strategy | Never (R0) | Always | TF-IDF router | BGE router | BGE − TF-IDF, points (95% interval) | AUROC, TF-IDF / BGE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| R1 | 88.88% | 89.51% | 89.15% | 89.06% | −0.1 (−0.6 to +0.5) | 0.54 / 0.56 |
+| R2 | 88.95% | 89.58% | 89.27% | 89.27% | −0.0 (−0.4 to +0.4) | 0.50 / 0.53 |
+| R3 | 88.90% | 89.97% | 89.70% | 89.46% | −0.2 (−0.6 to +0.1) | 0.54 / 0.51 |
+| R4 | 88.90% | 88.90% | 88.85% | 88.65% | −0.2 (−0.8 to +0.4) | 0.54 / 0.54 |
+| R5 | 88.89% | 89.17% | 88.74% | 88.67% | −0.1 (−0.6 to +0.5) | 0.52 / 0.52 |
+| R6 | 88.89% | 89.17% | 88.73% | 88.93% | +0.2 (−0.2 to +0.6) | 0.53 / 0.54 |
+| Adaptive vote | 88.90% | 93.54% | 93.36% | 93.42% | +0.1 (−0.2 to +0.3) | 0.54 / 0.54 |
+
+BGE and TF-IDF are within 0.2 points for every strategy, and every interval
+includes zero. Across all four representations, AUROC stays between 0.50 and
+0.59, where 0.5 is chance. No router clearly beats always using the strategy.
+The notebook also reports Hendrycks and MATH-500 separately. On validation, the
+vote's answers are a replay of the saved sweep answers. Because the
+cross-validation trains on the evaluation splits, it compares the
+representations fairly but is not a held-out router result.
+
+**Full R5 study, stopped** ([`router_full.py`](../src/math_rag/router_full.py)).
+The plan was to answer 5,213 training and 1,117 validation questions with R0 and
+R5, then compare the representations with about 300 positives. R0 finished for
+3,476 training questions. With one GPU per user, the remaining solves would take
+about 36 GPU-hours. A parallel mode was therefore tested first: one llama.cpp
+server answering four questions at once, set by `LLAMA_PARALLEL`.
+[`scripts/parallel_check.py`](../scripts/parallel_check.py) compared its answers
+with saved one-at-a-time answers on the same questions:
+
+| Parallel check | One at a time | Four at a time | Speed-up |
+| --- | ---: | ---: | ---: |
+| R0, 200 training questions | 92.5% | 87.5% | 2.0× |
+| R5, 150 validation questions | 93.3% | 91.3% | 1.7× |
+
+Batched decoding changed 25 of 350 right-or-wrong outcomes, and 19 of those
+changes were for the worse. The check failed its gate, which allows at most 3%
+changed, so the study's remaining jobs were cancelled. Parallel slots remain
+available but should not be used for labels or accuracy runs.
+
+```bash
+# Pilot: R0 and R1 on 400 training questions, then fit and replay the routers.
+study="$PWD/artifacts/research/router-study"
+python -m math_rag.router_study --output "$study" prepare
+sbatch --array=0-3 slurm/router_study.sbatch "$study"
+sbatch --partition=standard --gres=none --time=01:00:00 --dependency=afterok:<JOB> \
+  slurm/router_study.sbatch "$study" evaluate
+
+# Representation cross-validation on saved answers (CPU, a few minutes).
+sbatch slurm/router_cv.sbatch artifacts/research/router-cv
+
+# Parallel check: TEST holds R0 and R5 run configs copied from the study,
+# pointed at saved questions with a fresh generation cache.
+sbatch slurm/parallel_test.sbatch TEST STUDY 4
+```
 
 ## Data and leakage controls
 

@@ -27,7 +27,12 @@
 # | 6. Accuracy by difficulty | Where the live vote's gains come from. |
 # | 7. Generation budgets and topic-filtered retrieval | The earlier S0/S1 capped and uncapped runs, and R4-relevant. |
 # | 8. Pilots | The early 150-question validation pilots. |
-# | 9. Caveats | What each number can and cannot support. |
+# | 9. Latency | Seconds per question for R0, each retrieval method and the live vote. |
+# | 10. Ablation: the vote without R1 | Whether dropping the always-called second voter saves cost. |
+# | 11. Follow-ups after the vote | A verifier, a symbolic fallback and self-consistency, tested on MATH-500. |
+# | 12. Error analysis on MATH-500 misses | Exact answer checks and a small prompt pilot; diagnostics only. |
+# | 13. Router features: BGE vs TF-IDF | Whether BGE question embeddings predict when a strategy helps better than TF-IDF. |
+# | 14. Caveats | What each number can and cannot support. |
 #
 # Tables and figures are also saved under `artifacts/analysis/final/`.
 
@@ -187,8 +192,8 @@ r0_attempts = {split: saved_attempts(SWEEP / "runs" / split / "r0", "S0") for sp
 # ## 1. Run status
 #
 # Every sweep method must be complete on a split before its scores are reported.
-# The live vote may still be running; its rows below say how many questions it has
-# saved so far.
+# The live-vote rows say how many questions each live run saved; a run that is not
+# complete is reported as partial wherever it appears.
 
 # %%
 status = []
@@ -438,7 +443,9 @@ show_table(pd.DataFrame(rows), "vote_agreement", ["Split", "Winning votes"])
 # ranks the voters by validation accuracy and picks the stopping rule with the
 # highest validation accuracy, then the fewest tokens. The vote stops once that
 # many answers agree, once the leader can no longer be beaten, or at the end of
-# the list. R0 is a paired baseline and does not vote. A *voter pass* is one
+# the list. Answers agree when they match exactly or are mathematically equivalent;
+# if the list runs out with no majority, the earliest voter's answer wins. R0 is a
+# paired baseline and does not vote. A *voter pass* is one
 # retrieval-method attempt; R6 may add one extra call to expand the query.
 
 # %%
@@ -691,7 +698,406 @@ for folder, name in (("pilot-r0-r3-r4", "Capped validation pilot"),
 show_table(pd.DataFrame(rows), "pilots", ["Pilot", "Method"])
 
 # %% [markdown]
-# ## 9. Caveats
+# ## 9. Latency
+#
+# Latency is wall-clock seconds per question on one NVIDIA A40 GPU, from the
+# saved timings. Answers replayed from the generation cache were never timed and
+# are left out. *Generation* is time inside model calls only. *End-to-end* adds
+# retrieval and prompt building; for the live vote it covers every voter pass on
+# the question. Most retrieval runs saved generation time only, so their
+# end-to-end cell is a dash. A few very long answers pull every mean up, so the
+# median and 95th percentile sit beside it.
+
+# %%
+import numpy as np
+
+
+def spread(values_ms):
+    """Mean / median / 95th percentile in seconds, from per-question milliseconds."""
+    values = [v for v in values_ms if v is not None]
+    if not values:
+        return "—"
+    return " / ".join(f"{x / 1000:.1f}" for x in (np.mean(values), np.median(values), np.percentile(values, 95)))
+
+
+def saved_spread(stats):
+    """The same summary from a sweep report's saved latency statistics."""
+    stats = stats or {}
+    if not stats.get("n"):
+        return "—"
+    return " / ".join(f"{stats[key] / 1000:.1f}" for key in ("mean", "median", "p95"))
+
+
+GENERATION_COLUMN, END_COLUMN = "Generation s (mean / median / p95)", "End-to-end s (mean / median / p95)"
+rows = []
+for split in HELD_OUT:
+    label = SPLITS[split][0]
+    for method in METHODS:
+        run = reports[split].get(method)
+        if not run:
+            continue
+        latency = run.get("latency_ms") or {}
+        rows.append({"Benchmark": label, "Condition": METHOD_LABELS[method],
+                     "Timed questions": (latency.get("llm_generation_ms") or {}).get("n", 0),
+                     GENERATION_COLUMN: saved_spread(latency.get("llm_generation_ms")),
+                     END_COLUMN: saved_spread(latency.get("total_end_to_end_ms"))})
+    result = live[split]
+    if result:
+        rows.append({"Benchmark": label, "Condition": "Live adaptive vote" + ("" if result["complete"] else " (partial)"),
+                     "Timed questions": len(result["votes"]),
+                     GENERATION_COLUMN: spread(v.get("llm_generation_ms") for v in result["votes"]),
+                     END_COLUMN: spread(v.get("elapsed_ms") for v in result["votes"])})
+show_table(pd.DataFrame(rows), "latency", ["Benchmark", "Condition"])
+
+for split in HELD_OUT:
+    result = live[split]
+    if result is None:
+        continue
+    votes = result["votes"]
+    share = sum(v["llm_generation_ms"] for v in votes) / sum(v["elapsed_ms"] for v in votes)
+    display(Markdown(
+        f"**{SPLITS[split][0]}:** the live vote took **{result['seconds_vote']:.1f} s** per question on average, "
+        f"against **{result['seconds_r0']:.1f} s** for R0 on the same questions "
+        f"(**{result['seconds_vote'] / result['seconds_r0']:.1f}×**). Model generation was "
+        f"**{share:.1%}** of the vote's time, so retrieval adds little; the extra time comes from extra voter passes."))
+
+# %% [markdown]
+# **Where the live vote's time goes.** Most questions stop after two agreeing
+# passes; the few that need more passes take much longer.
+
+# %%
+rows = []
+for split in HELD_OUT:
+    result = live[split]
+    if result is None:
+        continue
+    by_passes = {}
+    for vote in result["votes"]:
+        by_passes.setdefault(len(vote["calls"]), []).append(vote["elapsed_ms"])
+    rows += [{"Benchmark": SPLITS[split][0], "Voter passes": passes, "Questions": len(times),
+              "Share": pct(len(times) / result["questions"], 1), END_COLUMN: spread(times)}
+             for passes, times in sorted(by_passes.items())]
+show_table(pd.DataFrame(rows), "latency_by_passes", ["Benchmark", "Voter passes"])
+
+# %% [markdown]
+# ## 10. Ablation: the vote without R1
+#
+# R1 is the live vote's second voter, so every question pays for an R1 call. This
+# replays the adaptive vote without R1 on the answers the sweep already saved; no
+# model is run. The voting order and stop rule are refitted on validation with the
+# same rule as the live vote, so R6 becomes the second voter.
+#
+# Qwen runs at temperature 0 and every live call reproduced the sweep's saved
+# answer, so a replay predicts a live run exactly. As a check, the first row on each
+# split replays the live vote's own policy and must match the live row below it.
+# *Generation s* adds up the saved model-generation times of the calls each vote
+# would make; generation is about 98% of the live vote's time (section 9). The
+# change columns are paired against the replay of the live vote's policy.
+
+# %%
+from math_rag.adaptive_vote import CANDIDATE_STOPS, choose_stop
+from math_rag.research_sweep import system_for, validation_order
+from math_rag.voting import sequential_questions
+
+sweep_attempts = {split: {m: saved_attempts(SWEEP / "runs" / split / m.lower(), system_for(m)) for m in VOTERS}
+                  for split in SPLITS}
+
+
+def fit_vote(voters):
+    """The live vote's fitting rule: order by validation accuracy, then the best stop rule on validation."""
+    order = list(validation_order(voters))
+    candidates = []
+    for stop_at in CANDIDATE_STOPS:
+        rows = sequential_questions(sweep_attempts["validation"], order, stop_at)
+        candidates.append({"stop_at": stop_at, "accuracy": mean(r["correct"] for r in rows),
+                           "mean_tokens": mean(r["tokens"] for r in rows)})
+    return order, choose_stop(candidates)["stop_at"]
+
+
+def replay_seconds_ms(split, row):
+    """Saved generation milliseconds summed over a replayed question's calls; None if any call was untimed."""
+    times = [sweep_attempts[split][m][row["example_id"]][0].get("llm_generation_ms") for m in row["calls"]]
+    return None if any(t is None for t in times) else sum(times)
+
+
+WITH_R1, WITHOUT_R1 = "Live vote's policy (with R1), replayed", "Without R1, replayed"
+fitted = {WITH_R1: fit_vote(VOTERS), WITHOUT_R1: fit_vote(tuple(m for m in VOTERS if m != "R1"))}
+display(Markdown("  \n".join(f"**{name}:** {' → '.join(order)}; stop at {stop_at} agreeing answers"
+                             for name, (order, stop_at) in fitted.items())))
+if policy and (list(policy["voters"]), policy["stop_at"]) != (fitted[WITH_R1][0], fitted[WITH_R1][1]):
+    display(Markdown("**Warning:** refitting did not reproduce the saved live-vote policy."))
+
+ablation, rows = {}, []
+for split in SPLITS:
+    label, n = SPLITS[split]
+    if not all(sweep_attempts[split].values()):
+        continue
+    replayed = {name: sequential_questions(sweep_attempts[split], order, stop_at)
+                for name, (order, stop_at) in fitted.items()}
+    reference = {r["example_id"]: r["correct"] for r in replayed[WITH_R1]}
+    for name, replay_rows_ in replayed.items():
+        keys = [r["example_id"] for r in replay_rows_]
+        before, after = [reference[k] for k in keys], [r["correct"] for r in replay_rows_]
+        gains = sum(a and not b for b, a in zip(before, after))
+        losses = sum(b and not a for b, a in zip(before, after))
+        compared = name != WITH_R1
+        ablation[split, name] = {"correct": sum(after), "tokens": mean(r["tokens"] for r in replay_rows_),
+                                 "seconds": mean(replay_seconds_ms(split, r) for r in replay_rows_) / 1000,
+                                 "gains": gains, "losses": losses}
+        rows.append({"Benchmark": label, "Vote": name, "Correct": f"{sum(after):,}/{len(after):,}",
+                     "Accuracy": pct(sum(after) / len(after)),
+                     "Mean voter passes": round(mean(len(r["calls"]) for r in replay_rows_), 2),
+                     "Stopped after two": pct(mean(len(r["calls"]) == 2 for r in replay_rows_), 1),
+                     "Mean total tokens": round(ablation[split, name]["tokens"]),
+                     GENERATION_COLUMN: spread(replay_seconds_ms(split, r) for r in replay_rows_),
+                     "Gained / lost": f"{gains} / {losses}" if compared else "—",
+                     "Change (pp)": points((sum(after) - sum(before)) / len(after)) if compared else "—",
+                     "95% interval (pp)": interval(paired_interval(before, after, SEED)) if compared else "—",
+                     "McNemar p": p_value(mcnemar_exact(gains, losses)) if compared else "—"})
+    result = live.get(split)
+    if result:
+        rows.append({"Benchmark": label, "Vote": "Live adaptive vote" + ("" if result["complete"] else " (partial)"),
+                     "Correct": f"{result['vote_correct']:,}/{result['questions']:,}",
+                     "Accuracy": pct(result["vote_correct"] / result["questions"]),
+                     "Mean voter passes": round(result["mean_passes"], 2),
+                     "Stopped after two": pct(result["passes"].get(2, 0) / result["questions"], 1),
+                     "Mean total tokens": round(result["tokens_vote"]),
+                     GENERATION_COLUMN: spread(v.get("llm_generation_ms") for v in result["votes"]),
+                     "Gained / lost": "—", "Change (pp)": "—", "95% interval (pp)": "—", "McNemar p": "—"})
+show_table(pd.DataFrame(rows), "ablation_without_r1", ["Benchmark", "Vote"])
+
+for split in HELD_OUT:
+    if (split, WITHOUT_R1) not in ablation:
+        continue
+    base, drop = ablation[split, WITH_R1], ablation[split, WITHOUT_R1]
+    tokens, seconds_ = drop["tokens"] / base["tokens"] - 1, drop["seconds"] / base["seconds"] - 1
+    change = drop["correct"] - base["correct"]
+    solved = ("the same number of questions" if change == 0 else
+              f"{abs(change)} {'more' if change > 0 else 'fewer'} question{'' if abs(change) == 1 else 's'}")
+    display(Markdown(
+        f"**{SPLITS[split][0]}:** without R1 the vote solves **{solved}** "
+        f"({drop['gains']} gained, {drop['losses']} lost), uses **{abs(tokens):.0%} {'fewer' if tokens < 0 else 'more'} "
+        f"tokens** and **{abs(seconds_):.0%} {'less' if seconds_ < 0 else 'more'} generation time**."))
+rank = fitted[WITH_R1][0].index("R1") + 1
+display(Markdown(
+    "Without R1, R6 becomes the second voter that every question pays for, and R6 may add a query-expansion "
+    f"call of its own. R1 ranks {rank} of {len(VOTERS)} on validation, so the fitting rule keeps it; dropping "
+    "it is a choice made outside that rule. Report this as an ablation, not as a replacement for the live vote."))
+
+# %% [markdown]
+# ## 11. Follow-ups after the vote
+#
+# Three ways to fix the live vote's remaining mistakes, each using the same frozen
+# Qwen settings:
+#
+# - **Verifier.** Qwen sees up to three of the most common distinct answers from
+#   all six voters, each with one derivation, and picks one. If it picks none, the
+#   vote's answer stands. Its cost includes the voters the live vote skipped,
+#   because it needs all six answers.
+# - **Symbolic fallback.** Qwen rewrites the problem as a small system of
+#   polynomial equations and SymPy solves it. When the solver returns an answer,
+#   that answer replaces the vote's.
+# - **Self-consistency.** Three fresh no-retrieval answers at temperature 0.7,
+#   combined by majority vote. Its answer replaces the vote's on every question.
+#
+# Whether the verifier and the symbolic fallback run on every question or only
+# when the vote disagreed (it needed more than two passes, or ended with fewer than
+# two agreeing answers) was chosen on the 150 validation questions: most correct,
+# then fewest tokens. The validation rows are therefore in-sample, and their
+# baseline is the vote replayed from saved sweep answers. On MATH-500 the baseline
+# is the live vote's saved answers. *Change* is paired against that baseline.
+# These runs saved no timings.
+
+# %%
+FOLLOWUP = SWEEP / "adaptive-vote/followup"
+FOLLOWUP_LABELS = {"verifier": "Verifier", "symbolic": "Symbolic fallback",
+                   "self_consistency": "Self-consistency, three samples"}
+triggers = (read_json(FOLLOWUP / "policy.json") or {}).get("triggers", {})
+if triggers:
+    display(Markdown("**Chosen on validation:** " + "; ".join(
+        f"{FOLLOWUP_LABELS[method]} runs {'on every question' if trigger == 'always' else 'only when the vote disagreed'}"
+        for method, trigger in triggers.items()) + "."))
+rows = []
+for split in ("validation", "math500"):
+    summary = read_json(FOLLOWUP / split / "summary.json")
+    if not summary:
+        continue
+    label, n, base = SPLITS[split][0], summary["questions"], summary["baseline"]
+    rows.append({"Benchmark": label, "Condition": "Adaptive vote, no follow-up", "Runs on": "—",
+                 "Correct": f"{base['correct']}/{n}", "Accuracy": pct(base["accuracy"]), "Change (pp)": "—",
+                 "95% interval (pp)": "—", "Gained / lost": "—", "McNemar p": "—",
+                 "Questions with new calls": "—", "Mean total tokens": round(base["mean_total_tokens"])})
+    for result in summary["methods"]:
+        rows.append({"Benchmark": label, "Condition": FOLLOWUP_LABELS[result["method"]],
+                     "Runs on": "every question" if result["trigger"] == "always" else "disagreements",
+                     "Correct": f"{result['correct']}/{n}", "Accuracy": pct(result["accuracy"]),
+                     "Change (pp)": points(result["delta"]), "95% interval (pp)": interval(result["paired_ci95"]),
+                     "Gained / lost": f"{result['gains']} / {result['losses']}",
+                     "McNemar p": p_value(mcnemar_exact(result["gains"], result["losses"])),
+                     "Questions with new calls": result["questions_with_new_calls"],
+                     "Mean total tokens": round(result["mean_total_tokens"])})
+show_table(pd.DataFrame(rows), "vote_followups", ["Benchmark", "Condition"])
+
+held_out = read_json(FOLLOWUP / "math500" / "summary.json")
+if held_out:
+    better = [FOLLOWUP_LABELS[r["method"]] for r in held_out["methods"] if r["gains"] > r["losses"]]
+    display(Markdown(f"**On MATH-500, {len(better)} of {len(held_out['methods'])} follow-ups gained more questions "
+                     "than they lost" + (f": {', '.join(better)}." if better else "; the live vote alone stays best.")))
+
+# %% [markdown]
+# ## 12. Error analysis on MATH-500 misses
+#
+# **Diagnostics, not results.** Both checks below were designed after reading the
+# live vote's MATH-500 mistakes, so their MATH-500 numbers are not held-out results
+# and say little about new questions.
+#
+# **Exact answer checks.** Five narrow question templates (binary to octal,
+# repeating decimals as fractions, terminating decimals, a custom ★ operation, and
+# odd reciprocals) are recognised by pattern and answered exactly in code. On a
+# matched question the check's answer replaces the vote's.
+
+# %%
+checks = read_json(EXPORT / "error-audit-checks/summary.json") or {}
+rows = [{"Benchmark": SPLITS[split][0], "Questions": c["questions"], "Matched a template": c["coverage"],
+         "Live vote correct": f"{c['baseline_correct']:,}", "With checks": f"{c['correct_with_checks']:,}",
+         "Gained / lost": f"{c['gains']} / {c['losses']}"} for split, c in checks.items()]
+show_table(pd.DataFrame(rows), "answer_checks", "Benchmark")
+
+# %% [markdown]
+# **Prompt pilot.** A small paired test of two prompt changes. It ran on CPU with a
+# 3,072-token output cap and its own prompt, so its accuracy is not comparable with
+# the tables above.
+#
+# - *Retrieval misses*: four MATH-500 questions the live vote got wrong, solved with
+#   R5's ProofWiki evidence, then with one worked example from the validation split
+#   chosen by BM25 (*lexical*) or by question structure (*structure*).
+# - *Retrieval controls*: four questions the live vote got right, matched on subject
+#   and difficulty, run the same way to check that the swap does no harm.
+# - *Diagram misses*: six diagram or table questions the live vote got wrong, first
+#   with the raw Asymptote code, then with a hand-written description of the figure.
+#
+# *Gained / lost* compares each prompt with the first prompt in its group.
+
+# %%
+pilot = read_json(EXPORT / "error-audit-pilot/summary.json") or {}
+GROUPS = {"retrieval_misses": "Retrieval misses", "retrieval_controls": "Retrieval controls",
+          "diagram_misses": "Diagram misses"}
+PROMPTS = {"proofwiki": "ProofWiki evidence (R5)", "lexical": "Worked example, lexical",
+           "structure": "Worked example, structure", "raw_diagram": "Raw diagram code",
+           "transcription": "Hand-written description"}
+rows = []
+for group, results in pilot.items():
+    for position, (prompt, r) in enumerate(results.items()):
+        rows.append({"Group": GROUPS[group], "Prompt": PROMPTS[prompt], "Correct": f"{r['correct']}/{r['questions']}",
+                     "Gained / lost": "—" if position == 0 else f"{r['gains']} / {r['losses']}",
+                     "Stopped at the output cap": r["length_stops"],
+                     "Mean evidence tokens": round(r["mean_evidence_tokens"]),
+                     "Mean total tokens": round(r["mean_total_tokens"])})
+show_table(pd.DataFrame(rows), "error_audit_pilot", ["Group", "Prompt"])
+
+# %% [markdown]
+# ## 13. Router features: BGE vs TF-IDF
+#
+# A router reads only the question and decides whether to use a strategy's answer
+# or the no-retrieval answer (R0). This section asks whether BGE question
+# embeddings predict when a strategy helps better than TF-IDF does. It uses saved
+# answers only.
+#
+# - **Label.** 1 when R0 was wrong and the strategy was right, otherwise 0. The
+#   strategies are R1–R6 and the adaptive vote.
+# - **Features.** *TF-IDF*: word 1–2-grams and character 3–5-grams. *BGE*: the
+#   frozen bge-small-en-v1.5 vector for the question. *BGE word average*: the mean
+#   of BGE's per-token vectors. *Counts*: the router's hand-made question counts
+#   (length, numbers, symbols, topic words).
+# - **Model.** The router's logistic regression with balanced class weights. C and
+#   the decision threshold are chosen for accuracy inside each training fold.
+# - **Evaluation.** Five-fold cross-validation, repeated five times, over all three
+#   splits pooled. Every feature set uses the same folds, and each router is scored
+#   only on questions it did not train on.
+# - **Columns.** *Always* uses the strategy on every question; *Perfect router*
+#   picks whichever of the two answers is right. *AUROC* measures how well the
+#   router ranks the questions where the strategy helps: 0.5 is chance and 1.0 is
+#   perfect. Intervals are 95% paired bootstrap intervals over questions.
+#
+# Questions that either answer could not grade are left out, so R0 and strategy
+# accuracies here can differ by a few tenths from Sections 3 and 5. The vote's
+# validation answers are replayed from saved sweep answers; its held-out answers
+# come from the live run.
+
+# %%
+ROUTER_CV = read_json(RESEARCH / "router-cv-3sets-20261205/summary.json") or {}
+STRATEGY_LABELS = {**{method: METHOD_LABELS[method] for method in VOTERS}, "vote": "Adaptive vote"}
+FEATURES = {"tfidf": "TF-IDF", "bge": "BGE", "bge-words": "BGE word average", "counts": "Counts"}
+strategies = ROUTER_CV.get("strategies", {})
+rows = []
+for name, s in strategies.items():
+    r, gap = s["representations"], s["representations"]["bge"]["vs_tfidf"]
+    rows.append({"Strategy": STRATEGY_LABELS[name], "Strategy helped": f"{s['positives']}/{s['questions']}",
+                 "Never (R0)": pct(s["never"]), "Always": pct(s["always"]), "Perfect router": pct(s["perfect"]),
+                 "TF-IDF router": pct(r["tfidf"]["accuracy"]), "BGE router": pct(r["bge"]["accuracy"]),
+                 "BGE − TF-IDF (pp)": points(gap["accuracy_difference"]),
+                 "95% interval (pp)": interval(gap["accuracy_difference_ci95"]),
+                 "TF-IDF AUROC": f"{r['tfidf']['auroc']:.2f}", "BGE AUROC": f"{r['bge']['auroc']:.2f}"})
+show_table(pd.DataFrame(rows), "router_bge_vs_tfidf", "Strategy")
+
+if strategies:
+    gaps = [s["representations"]["bge"]["vs_tfidf"] for s in strategies.values()]
+    unclear = sum(g["accuracy_difference_ci95"][0] <= 0 <= g["accuracy_difference_ci95"][1] for g in gaps)
+    unclear_auc = sum(g["auroc_difference_ci95"][0] <= 0 <= g["auroc_difference_ci95"][1] for g in gaps)
+    aurocs = [s["representations"][f]["auroc"] for s in strategies.values() for f in FEATURES]
+    display(Markdown(
+        f"**BGE minus TF-IDF accuracy ranges from {points(min(g['accuracy_difference'] for g in gaps))} to "
+        f"{points(max(g['accuracy_difference'] for g in gaps))} pp.** The 95% interval includes zero for "
+        f"{unclear} of {len(gaps)} strategies on accuracy and {unclear_auc} of {len(gaps)} on AUROC. Across all "
+        f"four feature sets, AUROC runs from {min(aurocs):.2f} to {max(aurocs):.2f}, where 0.5 is chance."))
+
+# %% [markdown]
+# **Hendrycks and MATH-500 separately.** The same cross-validated routers, scored
+# on each dataset's questions. *Hendrycks* combines the validation and internal
+# test splits. AUROC is computed within each dataset and averaged over the five
+# repeats.
+
+# %%
+import numpy as np
+from sklearn.metrics import roc_auc_score
+
+ROUTER_GROUPS = {"Hendrycks (validation + internal test)": ("validation", "internal-test"), "MATH-500": ("math500",)}
+SPLIT_SOURCES = {"validation": "Hendrycks-Math:", "internal-test": "Hendrycks-Math:", "math500": "MATH-500:"}
+rows = []
+for group, splits in ROUTER_GROUPS.items():
+    for name, s in strategies.items():
+        parts, r = [s["by_set"][split] for split in splits], s["representations"]
+        count = sum(part["questions"] for part in parts)
+
+        def combined(values):
+            return sum(value * part["questions"] for value, part in zip(values, parts)) / count
+
+        def auroc(feature):
+            saved = np.load(RESEARCH / "router-cv-3sets-20261205" / f"{name.lower()}-out-of-fold.npz")
+            inside = np.array([any(SPLIT_SOURCES[split] in key for split in splits) for key in saved["example_ids"]])
+            return mean(roc_auc_score(saved["label"][inside], repeat[inside])
+                        for repeat in saved[f"{feature}_probability"])
+
+        tfidf, bge = (combined([r[f]["accuracy_by_set"][split] for split in splits]) for f in ("tfidf", "bge"))
+        rows.append({"Dataset": group, "Strategy": STRATEGY_LABELS[name],
+                     "Strategy helped": f"{sum(part['positives'] for part in parts)}/{count}",
+                     "Never (R0)": pct(combined([part["never"] for part in parts])),
+                     "Always": pct(combined([part["always"] for part in parts])),
+                     "TF-IDF router": pct(tfidf), "BGE router": pct(bge), "BGE − TF-IDF (pp)": points(bge - tfidf),
+                     "TF-IDF AUROC": f"{auroc('tfidf'):.2f}", "BGE AUROC": f"{auroc('bge'):.2f}"})
+show_table(pd.DataFrame(rows), "router_bge_vs_tfidf_by_dataset", ["Dataset", "Strategy"])
+
+# %% [markdown]
+# **All four feature sets.** Each cell is cross-validated accuracy, then AUROC.
+
+# %%
+rows = [{"Strategy": STRATEGY_LABELS[name], "Always": pct(s["always"]),
+         **{label: f"{pct(s['representations'][f]['accuracy'])} / {s['representations'][f]['auroc']:.2f}"
+            for f, label in FEATURES.items()}} for name, s in strategies.items()]
+show_table(pd.DataFrame(rows), "router_features", "Strategy")
+
+# %% [markdown]
+# ## 14. Caveats
 #
 # - **In-sample validation.** The validation-ranked replay and the vote policy
 #   were both chosen on the 150 validation questions, so their validation scores
@@ -707,5 +1113,18 @@ show_table(pd.DataFrame(rows), "pilots", ["Pilot", "Method"])
 #   can differ slightly from the replay even with the same order and settings.
 # - **Partial runs.** Any split marked partial above reports only the questions
 #   finished so far; rebuild this notebook when the run completes.
+# - **Latency depends on the machine.** Times come from single-A40 jobs on a shared
+#   cluster; compare them with each other, not with other hardware. The follow-ups
+#   saved no timings, and the error-analysis pilot ran on CPU.
+# - **Follow-ups and error analysis.** The follow-up triggers were chosen on
+#   validation, so only their MATH-500 rows test them. The answer checks and the
+#   prompt pilot were built from MATH-500 mistakes and are diagnostics, not results.
+# - **The without-R1 ablation is a replay.** It was asked after seeing the live
+#   results and drops a voter the validation rule keeps, so it is a comparison, not
+#   a new system. Its times are saved sweep generation times, not a live run.
+# - **Router cross-validation reuses the evaluation splits.** Section 13 trains
+#   and scores routers on validation, internal test and MATH-500 questions, so it
+#   compares question features fairly but is not a held-out router result. Each
+#   strategy has only 92–115 questions where it helped.
 # - **One checkpoint.** Every result uses one frozen Qwen3.5-4B Q4_K_M checkpoint
 #   with temperature 0 and thinking disabled.
