@@ -54,13 +54,17 @@ def test_s2_selects_one_standalone_branch(smoke_config, fixture_problems):
         solver, retriever = CountingSolver(), StubRetriever()
         class StubRouter:
             threshold = .6
+            feature_version = "question-v1"
             artifact = {"provenance": {
                 "model_identity_hash": digest(solver.identity),
                 "generation_config_hash": digest(dict(smoke_config["generation"], seed=592)),
                 "rag_index_hash": retriever.index_hash}}
 
-            def predict(self, vector):
-                return probability
+            def transform(self, questions):
+                return questions
+
+            def probabilities(self, inputs):
+                return [probability for _ in inputs]
 
         pipeline = ExperimentPipeline(smoke_config, solver, retriever=retriever, router=StubRouter())
         row = pipeline.answer(fixture_problems[1], "S2", "run", "config")

@@ -4,13 +4,13 @@ S0 bypasses retrieval; S1 retrieves for every question; S2 uses question-only
 features to choose one branch. Gold-answer grading happens outside this module.
 """
 from dataclasses import asdict
+import threading
 import time
 
 from .answers import extract_final_answer
 from .io import digest
 from .prompts import (PROMPT_VERSION, RELEVANT_PROMPT_VERSION, RESEARCH_PROMPT_VERSION, build_prompt,
                       build_relevant_prompt, build_research_prompt, expansion_prompt)
-from .question_features import FEATURE_VERSION, feature_vector
 from .schemas import GenerationRecord
 
 
@@ -22,6 +22,9 @@ class ExperimentPipeline:
         self.retriever, self.router = retriever, router
         self.baseline_pipeline = None
         self.policies = {}
+        # Parallel runs share one retriever; its tokenizer and caches are not
+        # safe for concurrent calls, so retrieval runs one question at a time.
+        self.retrieval_lock = threading.Lock()
         self.settings = dict(config["generation"], seed=config["seed"])
         self.model_hash = digest(solver.identity)
         self.generation_hash = digest(self.settings)
@@ -30,6 +33,8 @@ class ExperimentPipeline:
             actual = {"model_identity_hash": self.model_hash,
                       "generation_config_hash": self.generation_hash,
                       "rag_index_hash": retriever.index_hash if retriever else None}
+            if "retrieval_identity" in expected:
+                actual["retrieval_identity"] = getattr(retriever, "identity", None)
             if expected != actual:
                 raise RuntimeError("Router was fitted for a different solver/configuration/index")
 
@@ -82,13 +87,13 @@ class ExperimentPipeline:
                 if not self.router:
                     raise RuntimeError("Adaptive inference requires a fitted router")
                 stage = time.perf_counter()
-                vector = feature_vector(problem["question"])
+                inputs = self.router.transform([problem["question"]])
                 row["feature_ms"] = (time.perf_counter() - stage) * 1000
                 stage = time.perf_counter()
-                probability = self.router.predict(vector)
+                probability = float(self.router.probabilities(inputs)[0])
                 use_rag = probability >= self.router.threshold
                 row.update(predicted_p_help=probability, threshold=self.router.threshold,
-                           feature_version=FEATURE_VERSION,
+                           feature_version=self.router.feature_version,
                            classifier_ms=(time.perf_counter() - stage) * 1000)
             row["selected_route"] = "RAG" if use_rag else "NO_RAG"
             documents = None
@@ -118,14 +123,16 @@ class ExperimentPipeline:
                                        evidence_options.get("top_k", 4)) if compact else options["top_k"])
                     if self.retriever.reranker:
                         candidate_k = self.retriever.config.get("reranker", {}).get("candidate_k", 20)
-                    documents, timing = self.retriever.search(
-                        problem["question"], candidate_k, expanded, provenance,
-                        replay=not self.config["experiment"]["live"])
+                    with self.retrieval_lock:
+                        documents, timing = self.retriever.search(
+                            problem["question"], candidate_k, expanded, provenance,
+                            replay=not self.config["experiment"]["live"])
                     row["retrieval_method"] = self.retriever.method
                     row["retrieval_identity"] = self.retriever.identity
                 else:
-                    documents, timing = self.retriever.search(
-                        problem["question"], options["top_k"])
+                    with self.retrieval_lock:
+                        documents, timing = self.retriever.search(
+                            problem["question"], options["top_k"])
                     timing["retrieval_ms"] = timing["embedding_ms"] + timing["search_ms"]
                 row.update(timing)
             stage = time.perf_counter()
@@ -137,11 +144,12 @@ class ExperimentPipeline:
 
                 def evidence():
                     return pack_evidence(documents, self.solver.count_tokens, evidence_options)
-                (documents, count), hit = self.retriever.cache.get(
-                    "evidence", [self.retriever.identity, self.model_hash, evidence_version,
-                                 provenance, documents, evidence_options], evidence,
-                    replay=not self.config["experiment"]["live"],
-                )
+                with self.retrieval_lock:
+                    (documents, count), hit = self.retriever.cache.get(
+                        "evidence", [self.retriever.identity, self.model_hash, evidence_version,
+                                     provenance, documents, evidence_options], evidence,
+                        replay=not self.config["experiment"]["live"],
+                    )
                 if hit:
                     row["retrieval_cache_hits"].append("evidence")
                 if optional_evidence and not documents:

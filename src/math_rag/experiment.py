@@ -211,6 +211,9 @@ def _run_experiment(config, systems, output, resume, time_budget_minutes):
             "warmup_ms": solver.warmup_ms, "gpu_environment": getattr(solver, "environment", None),
             "version_output": getattr(solver, "version_output", None),
         }
+        # Slots change throughput and per-question timing, not the answer settings.
+        workers = getattr(solver, "parallel_slots", 1)
+        backend["parallel_slots"] = session["parallel_slots"] = workers
         session_backend = f"backend-session-{session_number:03d}.json"
         write_json(output / session_backend, backend)
         session["backend_file"] = session_backend
@@ -238,7 +241,7 @@ def _run_experiment(config, systems, output, resume, time_budget_minutes):
             raise ValueError("Optimized systems require an explicit retrieval.method")
         if "S2" in systems:
             print("[startup] Loading fitted router...", file=sys.stderr, flush=True)
-        router = Router(project_path(config["router"]["artifact"])) if "S2" in systems else None
+        router = Router(project_path(config["router"]["artifact"]), config) if "S2" in systems else None
         cache = GenerationCache(project_path(config["experiment"]["cache_dir"]))
         pipeline = ExperimentPipeline(config, solver, cache, retriever, router)
         baseline_index = None
@@ -288,42 +291,50 @@ def _run_experiment(config, systems, output, resume, time_budget_minutes):
                   desc=f"{config['model']['name']} {','.join(systems)}",
                   unit="answer", dynamic_ncols=True,
                   disable=not sys.stderr.isatty()) as progress:
-            budget_exhausted = False
-            for index, problem in enumerate(problems, 1):
-                for system in systems:
-                    if (problem["example_id"], system) in completed:
-                        continue
-                    if time_budget_minutes is not None and \
-                            time.monotonic() - session_started >= time_budget_minutes * 60:
-                        budget_exhausted = True
+            pending = [(index, problem, system) for index, problem in enumerate(problems, 1)
+                       for system in systems if (problem["example_id"], system) not in completed]
+
+            def budget_spent():
+                return (time_budget_minutes is not None
+                        and time.monotonic() - session_started >= time_budget_minutes * 60)
+
+            def save(problem, system, runtime):
+                # Saving and grading stay on the main thread: Math-Verify's
+                # timeouts rely on signals, which only work there.
+                nonlocal finished_count
+                append_jsonl(output / "runtime.jsonl", runtime)
+                append_jsonl(output / "evaluation.jsonl", evaluate(runtime, problem))
+                if stop_on_error and runtime["error_type"]:
+                    raise RuntimeError(
+                        f"{system} failed for {problem['example_id']}: "
+                        f"{runtime['error_type']}: {runtime['error_message']}. "
+                        f"Inspect {output / 'runtime.jsonl'}."
+                    )
+                finished_count += 1
+                progress.update(1)
+                message = (f"[{finished_count}/{len(selected)}] {system} "
+                           f"{problem['example_id']}: {runtime['parsed_answer']} "
+                           f"output_tokens={runtime['llm_output_tokens']} "
+                           f"elapsed={runtime['total_end_to_end_ms'] / 1000:.1f}s "
+                           f"finish={runtime['finish_reason']} "
+                           f"parse_success={runtime['parse_success']} "
+                           f"cache_hit={runtime['cache_hit']} error={runtime['error_type']}")
+                if runtime.get("ask_message"):
+                    message += " ASK=" + " ".join(runtime["ask_message"].split())
+                progress.write(message, file=sys.stdout)
+                sys.stdout.flush()
+                progress.set_postfix(system=system, stage="saved", refresh=True)
+
+            if workers == 1:
+                for index, problem, system in pending:
+                    if budget_spent():
                         break
                     progress.set_postfix(system=system, question=f"{index}/{len(problems)}",
                                          stage="solving", refresh=True)
-                    runtime = pipeline.answer(problem, system, run_id, config_hash)
-                    append_jsonl(output / "runtime.jsonl", runtime)
-                    append_jsonl(output / "evaluation.jsonl", evaluate(runtime, problem))
-                    if stop_on_error and runtime["error_type"]:
-                        raise RuntimeError(
-                            f"{system} failed for {problem['example_id']}: "
-                            f"{runtime['error_type']}: {runtime['error_message']}. "
-                            f"Inspect {output / 'runtime.jsonl'}."
-                        )
-                    finished_count += 1
-                    progress.update(1)
-                    message = (f"[{finished_count}/{len(selected)}] {system} "
-                               f"{problem['example_id']}: {runtime['parsed_answer']} "
-                               f"output_tokens={runtime['llm_output_tokens']} "
-                               f"elapsed={runtime['total_end_to_end_ms'] / 1000:.1f}s "
-                               f"finish={runtime['finish_reason']} "
-                               f"parse_success={runtime['parse_success']} "
-                               f"cache_hit={runtime['cache_hit']} error={runtime['error_type']}")
-                    if runtime.get("ask_message"):
-                        message += " ASK=" + " ".join(runtime["ask_message"].split())
-                    progress.write(message, file=sys.stdout)
-                    sys.stdout.flush()
-                    progress.set_postfix(system=system, stage="saved", refresh=True)
-                if budget_exhausted:
-                    break
+                    save(problem, system, pipeline.answer(problem, system, run_id, config_hash))
+            else:
+                _answer_in_parallel(pipeline, pending, workers, run_id, config_hash,
+                                    budget_spent, save, progress)
         manifest = read_json(manifest_path)
         saved_rows = read_jsonl(output / "runtime.jsonl") if (output / "runtime.jsonl").exists() else []
         manifest["completed_answers"] = len(saved_rows)
@@ -352,6 +363,39 @@ def _run_experiment(config, systems, output, resume, time_budget_minutes):
         if solver is not None:
             solver.close()
     return output
+
+
+def _answer_in_parallel(pipeline, pending, workers, run_id, config_hash, budget_spent, save, progress):
+    """Keep up to `workers` questions in flight and save each answer as it finishes.
+
+    New questions stop starting once the time budget is spent; questions already
+    in flight are allowed to finish and are saved. Answers finishing together are
+    saved in question order.
+    """
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    queue = iter(pending)
+    running = {}
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="solver")
+    try:
+        while True:
+            while len(running) < workers and not budget_spent():
+                item = next(queue, None)
+                if item is None:
+                    break
+                _, problem, system = item
+                running[pool.submit(pipeline.answer, problem, system, run_id, config_hash)] = item
+            if not running:
+                break
+            progress.set_postfix(stage=f"solving {len(running)} at once", refresh=True)
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in sorted(done, key=lambda f: running[f][0]):
+                _, problem, system = running.pop(future)
+                save(problem, system, future.result())
+    finally:
+        # On an error, don't wait for questions still in flight: closing the
+        # solver afterwards ends their requests.
+        pool.shutdown(wait=not running, cancel_futures=True)
 
 
 def export_evaluation(run_directory, output):

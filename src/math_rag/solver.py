@@ -25,6 +25,15 @@ from .schemas import GenerationRecord
 
 # Uncapped generations can run to the full context window; allow them time to finish.
 GENERATION_TIMEOUT_S = 3600
+MAX_PARALLEL_SLOTS = 64
+
+
+def parallel_slots():
+    """Return how many questions the server answers at once, from LLAMA_PARALLEL (default 1)."""
+    value = os.environ.get("LLAMA_PARALLEL", "1").strip()
+    if not value.isdigit() or not 1 <= int(value) <= MAX_PARALLEL_SLOTS:
+        raise ValueError(f"LLAMA_PARALLEL must be an integer from 1 to {MAX_PARALLEL_SLOTS}, not {value!r}")
+    return int(value)
 
 
 def require_allocation(gpu=True):
@@ -77,13 +86,17 @@ class FakeMathSolver:
 
 class LlamaCppMathSolver:
     """Own the authenticated local llama-server process for an existing GGUF model."""
-    def __init__(self, config):
-        """Verify weights, start the server, confirm CUDA offload, and time a short warmup."""
+    def __init__(self, config, *, cpu=False):
+        """Verify weights and start the solver inside an allocated Slurm job."""
         import json
 
-        require_allocation()
+        require_allocation(gpu=not cpu)
         started = time.perf_counter()
         self.process = self.log_stream = None
+        # Each slot keeps the configured per-question context, so a question
+        # still ends at the same token limit as in a one-slot run.
+        self.parallel_slots = parallel_slots()
+        context_size = config["model"]["context_size"]
         print("[model] Verifying local checkpoint size and SHA-256...",
               file=sys.stderr, flush=True)
         entry = verified_entry(config["model"]["name"])
@@ -112,15 +125,22 @@ class LlamaCppMathSolver:
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         directory = PROJECT_ROOT / "artifacts/backend" / os.environ["SLURM_JOB_ID"]
         directory.mkdir(parents=True, exist_ok=True)
-        self.log_path = directory / f"{config['model']['name']}-{port}.log"
+        worker = f"-cpu-{os.environ.get('SLURM_PROCID', '0')}" if cpu else ""
+        self.log_path = directory / f"{config['model']['name']}{worker}-{port}.log"
         self.log_stream = self.log_path.open("w")
         command = [
             executable, "--model", entry["local_path"], "--host", "127.0.0.1",
             "--port", str(port), "--api-key", self.api_key,
-            "--alias", config["model"]["name"], "--n-gpu-layers", "999",
-            "--ctx-size", str(config["model"]["context_size"]), "--parallel", "1",
+            "--alias", config["model"]["name"], "--n-gpu-layers", "0" if cpu else "999",
+            "--ctx-size", str(context_size * self.parallel_slots), "--parallel", str(self.parallel_slots),
             "--threads", os.environ.get("SLURM_CPUS_PER_TASK", "4"), "--jinja",
         ]
+        if self.parallel_slots > 1:
+            # A unified KV buffer would let one question grow past its own share.
+            command.append("--no-kv-unified")
+        if cpu:
+            command += ["--device", "none"]
+            self.identity["device"] = "cpu"
         if config["model"]["name"] == "qwen":
             command += ["--chat-template-kwargs", json.dumps({
                 "enable_thinking": config["model"]["qwen_thinking"]})]
@@ -159,17 +179,26 @@ class LlamaCppMathSolver:
                 raise RuntimeError(f"Model startup timed out. Inspect {self.log_path}")
             log = self.log_path.read_text(errors="replace")
             offloads = re.findall(r"offloaded\s+(\d+)/(\d+)\s+layers to GPU", log)
-            if not re.search(r"CUDA\d", log) or not any(int(a) == int(b) > 0 for a, b in offloads):
+            if not cpu and (not re.search(r"CUDA\d", log)
+                            or not any(int(a) == int(b) > 0 for a, b in offloads)):
                 raise RuntimeError(f"Full CUDA layer offload not confirmed: {self.log_path}")
-            print(f"[model] CUDA offload confirmed: {offloads[-1][0]}/{offloads[-1][1]} layers.",
-                  file=sys.stderr, flush=True)
+            if not cpu:
+                print(f"[model] CUDA offload confirmed: {offloads[-1][0]}/{offloads[-1][1]} layers.",
+                      file=sys.stderr, flush=True)
             properties = self.request("/props")
             if not properties.get("chat_template"):
                 raise RuntimeError("Backend did not expose the model chat template")
+            if self.parallel_slots > 1:
+                slots = properties.get("total_slots")
+                slot_context = properties.get("default_generation_settings", {}).get("n_ctx")
+                if (slots, slot_context) != (self.parallel_slots, context_size):
+                    raise RuntimeError(f"Expected {self.parallel_slots} slots of {context_size} tokens; "
+                                       f"server reports {slots} slots of {slot_context}")
+                print(f"[model] Serving {slots} questions at once, {slot_context} tokens each.",
+                      file=sys.stderr, flush=True)
             self.identity["chat_template_hash"] = digest(properties.get("chat_template"))
             self.identity["gpu_offload_evidence"] = offloads
-            self.environment = subprocess.check_output(
-                ["nvidia-smi"], text=True)
+            self.environment = None if cpu else subprocess.check_output(["nvidia-smi"], text=True)
             self.load_ms = (time.perf_counter() - started) * 1000
             print("[model] Running one-token warmup...", file=sys.stderr, flush=True)
             warmup = time.perf_counter()

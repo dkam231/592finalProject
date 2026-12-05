@@ -53,3 +53,27 @@ def test_router_refuses_single_class(smoke_config, tmp_path):
     rows = [r for r in label_rows("train") if not r["label_rag_helps"]]
     with pytest.raises(ValueError, match="Insufficient"):
         train_router(rows, label_rows("validation"), smoke_config, tmp_path / "router.joblib")
+
+
+@pytest.mark.parametrize("representation", ["tfidf", "embedding"])
+def test_router_replays_question_representation(representation, smoke_config, tmp_path, monkeypatch):
+    from math_rag import router as routing
+
+    class Encoder:
+        identity = {"revision": "test"}
+
+        def encode(self, questions):
+            return [[float("prime" in question), float("triangle" in question)] for question in questions]
+
+    encoder = Encoder()
+    monkeypatch.setattr(routing, "_embedding_encoder", lambda config: encoder)
+    smoke_config["router"]["representation"] = representation
+    output = tmp_path / "router.joblib"
+    train_router(label_rows("train"), label_rows("validation"), smoke_config, output)
+    policy = Router(output, smoke_config)
+    probabilities = policy.probabilities(policy.transform(["new prime integer", "new triangle angle"]))
+    assert probabilities[0] > probabilities[1]
+    if representation == "embedding":
+        encoder.identity = {"revision": "different"}
+        with pytest.raises(RuntimeError, match="different embedding encoder"):
+            Router(output, smoke_config)
