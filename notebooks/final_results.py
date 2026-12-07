@@ -2,8 +2,8 @@
 # # Know, Search or Ask: final results
 #
 # Does retrieving ProofWiki evidence help a frozen Qwen3.5-4B (Q4_K_M) solve
-# competition math, and can an early-stopping vote over retrieval methods get
-# most of the benefit of voting at a fraction of the cost?
+# competition math? We compare individual retrieval methods, an early-stopping
+# vote, and question-only routers that choose whether to search at all.
 #
 # This notebook gathers every reported metric in one place. It reads saved
 # result files only: it never runs a model, regrades an answer or tunes a
@@ -32,7 +32,8 @@
 # | 11. Follow-ups after the vote | A verifier, a symbolic fallback and self-consistency, tested on MATH-500. |
 # | 12. Error analysis on MATH-500 misses | Exact answer checks and a small prompt pilot; diagnostics only. |
 # | 13. Router features: BGE vs TF-IDF | Whether BGE question embeddings predict when a strategy helps better than TF-IDF. |
-# | 14. Caveats | What each number can and cannot support. |
+# | 14. When to search on MATH-500 | The original live S2 run, reuse of its classifier, and seven strategy-specific routers. |
+# | 15. Caveats | What each number supports. |
 #
 # Tables and figures are also saved under `artifacts/analysis/final/`.
 
@@ -1097,7 +1098,104 @@ rows = [{"Strategy": STRATEGY_LABELS[name], "Always": pct(s["always"]),
 show_table(pd.DataFrame(rows), "router_features", "Strategy")
 
 # %% [markdown]
-# ## 14. Caveats
+# ## 14. When to search on MATH-500
+#
+# **Original S2, run live.** S2 reads the question and chooses direct answering
+# (S0) or dense retrieval (S1) before Qwen answers. It was trained on 981
+# paired Hendrycks questions and tuned on 195 separate questions. The
+# [S2 labels](https://github.com/dkam231/592finalProject/tree/s2-labels)
+# record whether S0 and S1 each got the answer right. The live S2 archive
+# contains one chosen answer per MATH-500 question and records the actual
+# token counts. The S0 and S1 rows use the earlier uncapped run records
+# from Section 7.
+
+# %%
+s2_results = pd.read_csv(project / "notebooks/s2_math500_results.csv").assign(
+    accuracy=lambda rows: rows["correct"] / rows["questions"],
+    search_rate=lambda rows: rows["searches"] / rows["questions"],
+)
+s2_original = s2_results[s2_results["experiment"] == "original"]
+rows = [{"System": r.strategy, "Correct": f"{r.correct}/{r.questions}",
+         "Accuracy": pct(r.accuracy), "Searches": f"{r.searches}/{r.questions}",
+         "Mean tokens": round(r.mean_tokens)} for r in s2_original.itertuples(index=False)]
+show_table(pd.DataFrame(rows), "s2_original_math500", "System")
+
+# %% [markdown]
+# **Reuse the original S2 classifier.** The fixed S2 cutoff makes the same
+# initial search decision for every strategy. A second comparison keeps
+# those trained weights and picks a separate cutoff for each of R1–R6 on
+# 150 Hendrycks validation questions. Both variants choose between saved R0
+# and strategy answers on MATH-500. The adaptive vote was evaluated with the
+# fixed cutoff in this comparison.
+
+# %%
+s2_sweep = s2_results[s2_results["experiment"] == "sweep"]
+s2_direct = s2_sweep[s2_sweep["policy"] == "direct"].iloc[0]
+s2_always = s2_sweep[s2_sweep["policy"] == "always"].set_index("strategy")
+s2_shared = s2_sweep[s2_sweep["policy"] == "shared"].set_index("strategy")
+s2_tuned = s2_sweep[s2_sweep["policy"] == "shared_tuned"].set_index("strategy")
+display(Markdown(f"**R0 direct baseline** scored {pct(s2_direct.accuracy)} "
+                 f"({s2_direct.correct}/{s2_direct.questions}) at {s2_direct.mean_tokens:,.0f} mean tokens."))
+rows = []
+for strategy, fixed in s2_shared.iterrows():
+    tuned = s2_tuned.loc[strategy] if strategy in s2_tuned.index else None
+    rows.append({"Strategy": strategy, "Always run": pct(s2_always.loc[strategy, "accuracy"]),
+                 "Fixed S2 accuracy": pct(fixed.accuracy), "Fixed S2 search": pct(fixed.search_rate, 1),
+                 "Tuned S2 accuracy": "—" if tuned is None else pct(tuned.accuracy),
+                 "Tuned S2 search": "—" if tuned is None else pct(tuned.search_rate, 1)})
+show_table(pd.DataFrame(rows), "s2_shared_math500", "Strategy")
+
+# %% [markdown]
+# **Train a router for each strategy.** Fit seven separate class-balanced
+# logistic regressions using question features. Each positive label means
+# R0 got the question wrong and that strategy got it right. For this
+# experiment, the 1,118-question Hendrycks internal-test split supplies
+# training pairs. Each router uses 1,114 or 1,115 usable pairs after excluding
+# uncertain grades. The 150 separate Hendrycks validation questions select
+# the regularization and cutoff by accuracy, with ties favoring fewer
+# searches. MATH-500 is the only test set for these routers.
+#
+# The adaptive-vote router chooses whether to start the vote. Once started,
+# the vote follows its existing method order and stopping rule. Its training
+# and MATH-500 outcomes come from saved live votes. Its cutoff is tuned on
+# replayed votes on the 150 questions that also selected the vote policy.
+#
+# Every sweep comparison here replays the answer from the selected branch.
+# Token costs use that branch's saved input and output counts, including
+# R6 query expansion. Consequently the always-vote baseline here averages
+# 5,868 tokens, while the vote's answer-generation count in Section 5
+# averages 5,843.
+
+# %%
+s2_separate = s2_sweep[s2_sweep["policy"] == "separate"].set_index("strategy")
+rows = []
+for strategy, r in s2_separate.iterrows():
+    always = s2_always.loc[strategy]
+    rows.append({"Strategy": strategy, "Training pairs": int(r.train_pairs),
+                 "Always run": pct(always.accuracy),
+                 "S2 correct": f"{r.correct}/{r.questions}", "S2 accuracy": pct(r.accuracy),
+                 "S2 searches": f"{r.searches}/{r.questions} ({pct(r.search_rate, 1)})",
+                 "Mean tokens": round(r.mean_tokens),
+                 "Tokens saved": pct(1 - r.mean_tokens / always.mean_tokens, 1),
+                 "Gained / lost vs always": f"{int(r.gained_vs_always)} / {int(r.lost_vs_always)}",
+                 "Exact paired p": p_value(r.paired_p_value)})
+show_table(pd.DataFrame(rows), "s2_separate_math500", "Strategy")
+
+# %% [markdown]
+# The R5 router had the highest accuracy among the six single-method routers.
+# It gained four answers and lost two against always running R5. The R3 and
+# R4 routers used substantially fewer tokens with small decreases in
+# accuracy. The adaptive-vote router skipped 16 of 500 votes and lost two
+# correct answers against always voting, with a 3% token reduction.
+#
+# The aggregate results for this section ship with the notebook source in
+# [s2_math500_results.csv](s2_math500_results.csv). The original S2 counts
+# and tokens come from the live S2 archive and uncapped S0/S1 run records.
+# The sweep rows come from the saved cutoff comparison, the Hendrycks-trained
+# R1–R6 routers, and the Hendrycks-trained adaptive-vote router.
+
+# %% [markdown]
+# ## 15. Caveats
 #
 # - **In-sample validation.** The validation-ranked replay and the vote policy
 #   were both chosen on the 150 validation questions, so their validation scores
@@ -1126,5 +1224,9 @@ show_table(pd.DataFrame(rows), "router_features", "Strategy")
 #   and scores routers on validation, internal test and MATH-500 questions, so it
 #   compares question features fairly but is not a held-out router result. Each
 #   strategy has only 92–115 questions where it helped.
-# - **One checkpoint.** Every result uses one frozen Qwen3.5-4B Q4_K_M checkpoint
-#   with temperature 0 and thinking disabled.
+# - **Held-out routing evaluation.** Section 14 uses MATH-500 only for testing
+#   the fitted routers and their chosen cutoffs. The Hendrycks internal-test
+#   questions serve as training data for the seven strategy-specific routers.
+# - **One checkpoint.** The main sweep, live vote and routing experiments use
+#   the frozen Qwen3.5-4B Q4_K_M checkpoint with temperature 0 and thinking
+#   disabled. The three-sample self-consistency follow-up uses temperature 0.7.
