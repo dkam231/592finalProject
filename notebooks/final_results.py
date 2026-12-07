@@ -1108,6 +1108,9 @@ show_table(pd.DataFrame(rows), "router_features", "Strategy")
 # contains one chosen answer per MATH-500 question and records the actual
 # token counts. The S0 and S1 rows use the earlier uncapped run records
 # from Section 7.
+#
+# Mean tokens are Qwen input plus output tokens per question. Totals sum the
+# recorded counts across all 500 questions.
 
 # %%
 s2_results = pd.read_csv(project / "notebooks/s2_math500_results.csv").assign(
@@ -1117,7 +1120,8 @@ s2_results = pd.read_csv(project / "notebooks/s2_math500_results.csv").assign(
 s2_original = s2_results[s2_results["experiment"] == "original"]
 rows = [{"System": r.strategy, "Correct": f"{r.correct}/{r.questions}",
          "Accuracy": pct(r.accuracy), "Searches": f"{r.searches}/{r.questions}",
-         "Mean tokens": round(r.mean_tokens)} for r in s2_original.itertuples(index=False)]
+         "Mean tokens": round(r.mean_tokens),
+         "Total tokens": r.total_tokens} for r in s2_original.itertuples(index=False)]
 show_table(pd.DataFrame(rows), "s2_original_math500", "System")
 
 # %% [markdown]
@@ -1135,14 +1139,19 @@ s2_always = s2_sweep[s2_sweep["policy"] == "always"].set_index("strategy")
 s2_shared = s2_sweep[s2_sweep["policy"] == "shared"].set_index("strategy")
 s2_tuned = s2_sweep[s2_sweep["policy"] == "shared_tuned"].set_index("strategy")
 display(Markdown(f"**R0 direct baseline** scored {pct(s2_direct.accuracy)} "
-                 f"({s2_direct.correct}/{s2_direct.questions}) at {s2_direct.mean_tokens:,.0f} mean tokens."))
+                 f"({s2_direct.correct}/{s2_direct.questions}) at {s2_direct.mean_tokens:,.0f} mean tokens "
+                 f"and {s2_direct.total_tokens:,} total tokens."))
 rows = []
 for strategy, fixed in s2_shared.iterrows():
+    always = s2_always.loc[strategy]
     tuned = s2_tuned.loc[strategy] if strategy in s2_tuned.index else None
-    rows.append({"Strategy": strategy, "Always run": pct(s2_always.loc[strategy, "accuracy"]),
+    rows.append({"Strategy": strategy, "Always run": pct(always.accuracy),
+                 "Always mean tokens": round(always.mean_tokens),
                  "Fixed S2 accuracy": pct(fixed.accuracy), "Fixed S2 search": pct(fixed.search_rate, 1),
+                 "Fixed S2 mean tokens": round(fixed.mean_tokens),
                  "Tuned S2 accuracy": "—" if tuned is None else pct(tuned.accuracy),
-                 "Tuned S2 search": "—" if tuned is None else pct(tuned.search_rate, 1)})
+                 "Tuned S2 search": "—" if tuned is None else pct(tuned.search_rate, 1),
+                 "Tuned S2 mean tokens": "—" if tuned is None else round(tuned.mean_tokens)})
 show_table(pd.DataFrame(rows), "s2_shared_math500", "Strategy")
 
 # %% [markdown]
@@ -1164,7 +1173,8 @@ show_table(pd.DataFrame(rows), "s2_shared_math500", "Strategy")
 # Token costs use that branch's saved input and output counts, including
 # R6 query expansion. Consequently the always-vote baseline here averages
 # 5,868 tokens, while the vote's answer-generation count in Section 5
-# averages 5,843.
+# averages 5,843. The source CSV includes mean and total tokens for every
+# configuration in this section.
 
 # %%
 s2_separate = s2_sweep[s2_sweep["policy"] == "separate"].set_index("strategy")
@@ -1175,7 +1185,8 @@ for strategy, r in s2_separate.iterrows():
                  "Always run": pct(always.accuracy),
                  "S2 correct": f"{r.correct}/{r.questions}", "S2 accuracy": pct(r.accuracy),
                  "S2 searches": f"{r.searches}/{r.questions} ({pct(r.search_rate, 1)})",
-                 "Mean tokens": round(r.mean_tokens),
+                 "Always mean tokens": round(always.mean_tokens), "S2 mean tokens": round(r.mean_tokens),
+                 "Always total tokens": int(always.total_tokens), "S2 total tokens": int(r.total_tokens),
                  "Tokens saved": pct(1 - r.mean_tokens / always.mean_tokens, 1),
                  "Gained / lost vs always": f"{int(r.gained_vs_always)} / {int(r.lost_vs_always)}",
                  "Exact paired p": p_value(r.paired_p_value)})
